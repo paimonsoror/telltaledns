@@ -131,7 +131,8 @@ synthetic address; the handler expands either to the addresses the workload held
 synthetic address or the text form directly.
 
 ## 7. Getting pod traffic to TelltaleDNS (decision; chart + docs, no resolver change)
-Pods must query TelltaleDNS **directly**; forwarding from CoreDNS hides them behind CoreDNS's address.
+Pods must query TelltaleDNS **directly**; forwarding from CoreDNS hides them behind CoreDNS's address
+(unless it sends the pod's address in ECS and `[clients] trust_edns_ecs_from` lists it, ADR-223).
 Two supported paths, documented in `running.md` ("Kubernetes workloads as devices") and NOTES:
 1. **Cluster-wide (recommended):** point the kubelet's cluster DNS at TelltaleDNS's Service address
    (k3s: `--cluster-dns=<clusterIP>` in `/etc/rancher/k3s/config.yaml`; kubeadm: `clusterDNS` in the

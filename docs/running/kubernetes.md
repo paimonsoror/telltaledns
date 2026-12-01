@@ -164,8 +164,10 @@ doesn't get it, since it can't reach CoreDNS, and answers `cluster.local` like a
 Set Kubernetes options through these values, not as a `[kubernetes]` table in `config`: the
 chart writes that table.
 
-**Pods must ask TelltaleDNS directly.** If they ask CoreDNS and CoreDNS forwards to
-TelltaleDNS, every query comes from CoreDNS's address. Two ways to do it:
+**Pods should ask TelltaleDNS directly.** If they ask CoreDNS and CoreDNS forwards to
+TelltaleDNS, every query comes from CoreDNS's address, unless CoreDNS sends the pod's address
+and TelltaleDNS trusts it (`[clients] trust_edns_ecs_from`, with its conditions: see
+[Groups and devices](../running.md#groups-and-devices)). Two ways to ask directly:
 1. **The whole cluster (recommended).** Point the kubelet's cluster DNS at TelltaleDNS's DNS
    Service first and CoreDNS second. On k3s, in `/etc/rancher/k3s/config.yaml` on every
    node, then restart k3s:
