@@ -3635,6 +3635,7 @@ dependencies = [
  "serde",
  "serde_json",
  "telltale-store",
+ "telltale-support",
  "telltale-telemetry",
  "tokio",
  "toml",
