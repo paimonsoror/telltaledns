@@ -1530,9 +1530,8 @@ pub(crate) fn witness(cfg: &telltale_config::Config) -> ExitCode {
                 if kind != telltale_cluster::failover::KIND {
                     return Err("a witness only votes".to_owned());
                 }
-                tokio::task::spawn_blocking(move || telltale_cluster::failover::answer(&c, &peer, &body))
-                    .await
-                    .map_err(|e| e.to_string())?
+                telltale_cluster::net::run_control(move || telltale_cluster::failover::answer(&c, &peer, &body))
+                    .await?
             })
         }));
         if let Ok(addr) = cfg.cluster.listen.as_str().parse::<SocketAddr>() {

@@ -102,6 +102,7 @@ A custom, append-only columnar segment format optimized for "filter by time, cli
 | `telltale_cluster_snapshot_lag`, `telltale_cluster_peer_up`, `telltale_cluster_role` | gauge | `node, peer` |
 | `telltale_federated_refused_total` (CLU-004, ADR-174) | counter | `reason` (`waits`, `spent`, `ceiling`, `bytes`) |
 | `telltale_cluster_join_refused_total` (CLU-009) | counter | `reason` (`secret`, `limit`, `request`) |
+| `telltale_cluster_rpc_busy_total` (CLU-004, ADR-252) | counter | `lane` (`reads`, `control`, `leave`) |
 | `telltale_cluster_port_connections` (CLU-001) | gauge | `kind` (`handshake`, `unauthenticated`, `member`) |
 | `telltale_cluster_port_ended_total` (CLU-001) | counter | `reason` (`handshake`, `unauthenticated_lifetime`, `request_budget`, `unauthenticated_limit`) |
 | `telltale_ratelimited_total`, `telltale_dnssec_validation_total{result}` | counter | |
