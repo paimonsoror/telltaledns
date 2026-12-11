@@ -52,6 +52,17 @@ DELETE FROM client_by_group WHERE client_id=(SELECT id FROM client WHERE ip='192
 INSERT INTO client_by_group(client_id,group_id) SELECT id,(SELECT id FROM \"group\" WHERE name='Kids') FROM client WHERE ip='192.168.1.50';
 "
 
+# Seed gravity.db as ONE transaction that waits for a lock (Pi-hole's FTL may hold the file for a moment, and a
+# statement that failed with "database is locked" half-way left the seed half done): all or nothing, so a retry is safe.
+seed() { # container, the sqlite3 command inside it
+  for _ in 1 2 3 4 5; do
+    printf '.timeout 30000\n.bail on\nBEGIN IMMEDIATE;\n%s\nCOMMIT;\n' "$SQL" \
+      | docker exec -i "$1" $2 /etc/pihole/gravity.db >/dev/null 2> "$E/seed-$1.err" && return 0
+    sleep 3
+  done
+  fail "seeding gravity.db of $1 failed: $(tail -3 "$E/seed-$1.err" 2>/dev/null)"
+}
+
 wait_for() { # container, command that succeeds when ready
   for _ in $(seq 1 120); do docker exec "$1" sh -c "$2" >/dev/null 2>&1 && return 0; sleep 2; done
   docker logs --tail 30 "$1" > "$E/$1.log" 2>&1
@@ -81,7 +92,7 @@ c6 dns.blocking.mode NX NX
 c6 dns.rateLimit.count 500 500
 c6 dhcp.hosts '["aa:bb:cc:dd:ee:01,192.168.1.50,kids-tablet"]' kids-tablet
 c6 misc.privacylevel 1 1
-docker exec -i tt-ph6 pihole-FTL sqlite3 /etc/pihole/gravity.db <<< "$SQL"
+seed tt-ph6 "pihole-FTL sqlite3"
 docker exec tt-ph6 sh -c 'cd /tmp && rm -f *teleporter*.zip && pihole-FTL --teleporter >/dev/null'
 f=$(docker exec tt-ph6 sh -c 'ls /tmp | grep -i "teleporter.*zip" | head -1')
 [ -n "$f" ] || fail "v6 produced no Teleporter archive"
@@ -98,7 +109,7 @@ printf "192.168.1.10 nas.lan\nfd00::10 nas.lan\n" > /etc/pihole/custom.list
 printf "cname=media.lan,nas.lan\ncname=tv.lan,nas.lan,300\n" > /etc/dnsmasq.d/05-pihole-custom-cname.conf
 printf "dhcp-host=aa:bb:cc:dd:ee:01,192.168.1.50,kids-tablet\n" > /etc/dnsmasq.d/04-pihole-static-dhcp.conf
 printf "RATE_LIMIT=500/60\nBLOCKINGMODE=NXDOMAIN\nPRIVACYLEVEL=1\n" >> /etc/pihole/pihole-FTL.conf'
-docker exec -i tt-ph5 sqlite3 /etc/pihole/gravity.db <<< "$SQL"
+seed tt-ph5 "sqlite3"
 # The web UI's Teleporter export, run directly.
 docker exec tt-ph5 sh -c 'php /var/www/html/admin/scripts/pi-hole/php/teleporter.php > /tmp/tp.tar.gz'
 docker cp tt-ph5:/tmp/tp.tar.gz "$E/v5.tar.gz" >/dev/null
