@@ -1550,3 +1550,258 @@ fn api_014_reading_a_file_costs_in_proportion_to_its_size() {
         "90 KB: {small:?}, 720 KB: {large:?} ({ratio:.1} times)"
     );
 }
+
+/// REQ: API-014 (ADR-268, ADR-269) — reading a settings file has a bounded number of tables: a file
+/// that makes more than the limit is an ordinary refusal before anything is built from it, however
+/// small the file, and says what to do; one at the limit is read.
+#[test]
+fn api_014_a_file_with_more_tables_than_the_limit_is_refused() {
+    let max = telltale_config::MAX_TABLES;
+    // The header is one table; the rest are tiny tables that the file has no field for.
+    let over = format!("{MINIMAL_HEADER}{}", "[[a]]\n".repeat(max));
+    assert!(over.len() < MAX_BYTES, "a file under the size limit");
+    let said = parse(&over).unwrap_err();
+    assert!(
+        said.contains("more than") && said.contains("tables") && said.contains("--kind"),
+        "{said}"
+    );
+    // The advice about taking fewer kinds is this reader's; the rest is the guard's own words.
+    assert!(
+        said.contains("split it into smaller files or fewer entries")
+            && said.contains("export fewer kinds at a time"),
+        "{said}"
+    );
+    // One fewer is read, and refused for the table it has no field for.
+    let at = format!("{MINIMAL_HEADER}{}", "[[a]]\n".repeat(max - 1));
+    let said = parse(&at).unwrap_err();
+    assert!(!said.contains("more than"), "{said}");
+}
+
+/// REQ: API-014 (ADR-268, ADR-269) — the limit on tables is at least four times what the export of
+/// the largest install makes: 20,000 devices, 5,000 local names, 2,000 forwarded domains and 500
+/// rules, with lists, groups and upstreams. (That is more than the 2 MiB a file may hold, so the
+/// export refuses to write it: the count is of the same text, unwritten.)
+#[test]
+fn api_014_the_limit_on_tables_is_above_what_an_export_holds() {
+    let mut e = Entries::default();
+    for i in 0..30 {
+        let name = format!("up{i}");
+        e.upstreams.push(set(
+            &name,
+            json!({"name": name, "url": format!("tls://10.0.{i}.1")}),
+        ));
+    }
+    for i in 0..10 {
+        let name = format!("ug{i}");
+        e.upstream_groups.push(set(
+            &name,
+            json!({"name": name, "members": [format!("up{i}"), format!("up{}", i + 1)]}),
+        ));
+    }
+    for i in 0..100 {
+        let name = format!("list{i}");
+        e.lists.push(set(
+            &name,
+            json!({"name": name, "url": format!("https://lists.example/{i}.txt")}),
+        ));
+    }
+    for i in 0..20 {
+        let name = format!("sched{i}");
+        e.schedules.push(set(
+            &name,
+            json!({"name": name, "action": "block_all",
+                "window": [{"days": ["daily"], "start": "21:00", "end": "07:00"},
+                           {"days": ["sat"], "start": "13:00", "end": "14:00"}]}),
+        ));
+    }
+    for i in 0..60 {
+        let name = format!("g{i}");
+        e.groups.push(set(
+            &name,
+            json!({"name": name, "lists": [format!("list{i}")], "schedules": [format!("sched{}", i % 20)],
+                "rewrite": [{"domain": format!("nas{i}.example"), "answer": "10.0.0.5"},
+                            {"domain": format!("cam{i}.example"), "answer": "10.0.1.5"}]}),
+        ));
+    }
+    for i in 0..20_000_usize {
+        let name = format!("device-{i}");
+        let mac = format!(
+            "aa:bb:cc:{:02x}:{:02x}:{:02x}",
+            (i >> 16) & 255,
+            (i >> 8) & 255,
+            i & 255
+        );
+        e.clients.push(set(
+            &name,
+            json!({"name": name, "match": [mac], "groups": [format!("g{}", i % 60)]}),
+        ));
+    }
+    for i in 0..5_000_usize {
+        let ip = format!("10.{}.{}.{}", (i >> 16) & 255, (i >> 8) & 255, i & 255);
+        e.records
+            .push(records(&format!("host{i}.home.arpa"), &[("A", &ip, None)]));
+    }
+    for i in 0..2_000 {
+        e.forwards.push((
+            format!("zone{i}.example"),
+            Ovr::Set(Forward {
+                servers: vec!["udp://10.1.0.53".into(), "udp://10.1.0.54".into()],
+                stub: false,
+            }),
+        ));
+    }
+    for i in 0..500 {
+        let id = format!("r{i}");
+        e.rules.push(set(
+            &id,
+            json!({"id": id, "action": "block", "domain": format!("x{i}.example"),
+                "devices": [format!("device-{i}")], "note": "kids",
+                "created_by": "alice", "created": "2026-12-01T10:00:00Z"}),
+        ));
+    }
+    let text = toml::to_string(&export(&e, &Kind::ALL)).unwrap();
+    let counted = telltale_config::table_count(&text);
+    assert!(counted >= 28_000, "the export was not built: {counted}");
+    assert!(
+        4 * counted <= telltale_config::MAX_TABLES,
+        "an export makes {counted} tables; the limit {} is less than four times that",
+        telltale_config::MAX_TABLES
+    );
+}
+
+/// The number of tables in the parser's tree of `value`, itself included if it is one.
+fn tables_held(value: &toml::Value) -> usize {
+    match value {
+        toml::Value::Table(t) => 1 + t.values().map(tables_held).sum::<usize>(),
+        toml::Value::Array(a) => a.iter().map(tables_held).sum(),
+        _ => 0,
+    }
+}
+
+/// REQ: API-014 (ADR-268, ADR-269) — the limit on tables is more than twice what the densest file a
+/// settings file can hold makes. Rows of `left_out` each name their parent table `telltale_settings`
+/// again, so each counts two tables where the parser's tree holds one: 2 MiB of the shortest such
+/// rows is the most a file of this format makes, and it is read, not refused.
+#[test]
+fn api_014_the_limit_on_tables_is_above_a_file_of_the_densest_rows() {
+    let mut text = String::from(MINIMAL_HEADER);
+    let mut rows = 0_usize;
+    let row = "[[telltale_settings.left_out]]\nkind = \"a\"\nname = \"b\"\nreason = \"file\"\n";
+    while text.len() + row.len() <= MAX_BYTES {
+        text.push_str(row);
+        rows += 1;
+    }
+    // What the reader makes of it: it is a file, read in full.
+    let read = parse(&text).unwrap();
+    assert_eq!(read.telltale_settings.left_out.len(), rows);
+    // The header is one table, and each row two in the count: one in the parser's tree.
+    let counted = telltale_config::table_count(&text);
+    let root: toml::Table = text.parse().unwrap();
+    let tree: usize = root.values().map(tables_held).sum();
+    eprintln!(
+        "densest rows: {} bytes, {rows} rows, {counted} tables counted, {tree} in the tree",
+        text.len()
+    );
+    assert_eq!(counted, 1 + 2 * rows);
+    assert_eq!(tree, 1 + rows);
+    assert!(counted >= 55_000, "the file was not built: {counted}");
+    assert!(
+        2 * counted <= telltale_config::MAX_TABLES,
+        "the densest file makes {counted} tables; the limit {} is not more than twice that",
+        telltale_config::MAX_TABLES
+    );
+}
+
+/// A text of `head` and then `row(0)`, `row(1)`, ... while it stays within what a settings file may
+/// be.
+fn filled(head: &str, row: impl Fn(usize) -> String) -> String {
+    let mut text = head.to_owned();
+    for i in 0.. {
+        let next = row(i);
+        if text.len() + next.len() > MAX_BYTES {
+            break;
+        }
+        text.push_str(&next);
+    }
+    text
+}
+
+/// REQ: API-014 (ADR-268, ADR-269) — the limit on tables is above what 2 MiB of each kind of row
+/// that names its parent table again makes: the rows of `left_out` and of `values_removed`, the
+/// windows of one schedule, the rewrites of one group, and upstreams with a table of headers each.
+/// Such a file counts up to twice the tables the parser's tree holds (an upstream with headers one
+/// and a half times), never fewer, and none of them comes within one and a half times of the
+/// limit.
+#[test]
+fn api_014_the_limit_on_tables_is_above_the_densest_nested_rows() {
+    let max = telltale_config::MAX_TABLES;
+    let files = [
+        (
+            "rows of left_out",
+            filled(MINIMAL_HEADER, |i| {
+                format!(
+                    "[[telltale_settings.left_out]]\nkind = \"rule\"\nname = \"r{i}\"\nreason = \"file\"\n"
+                )
+            }),
+        ),
+        (
+            "rows of values_removed",
+            filled(MINIMAL_HEADER, |i| {
+                format!(
+                    "[[telltale_settings.values_removed]]\nkind = \"upstream\"\nname = \"u{i}\"\nfields = [\"url\"]\n"
+                )
+            }),
+        ),
+        (
+            "windows of one schedule",
+            filled(
+                "[[schedule]]\nname = \"s\"\naction = \"block_all\"\n",
+                |_| {
+                    "[[schedule.window]]\ndays = [\"sat\"]\nstart = \"13:00\"\nend = \"14:00\"\n"
+                        .to_owned()
+                },
+            ),
+        ),
+        (
+            "rewrites of one group",
+            filled("[[group]]\nname = \"g\"\n", |_| {
+                "[[group.rewrite]]\ndomain = \"a.b\"\nanswer = \"1.1.1.1\"\n".to_owned()
+            }),
+        ),
+        (
+            "upstreams with headers",
+            filled("", |i| {
+                format!(
+                    "[[upstream]]\nname = \"u{i}\"\nurl = \"tls://a\"\n[upstream.headers]\nk = \"v\"\n"
+                )
+            }),
+        ),
+    ];
+    let mut most = 0;
+    for (what, text) in &files {
+        assert!(
+            text.len() <= MAX_BYTES,
+            "{what}: a file within the size limit"
+        );
+        let counted = telltale_config::table_count(text);
+        let root: toml::Table = text.parse().unwrap();
+        let tree: usize = root.values().map(tables_held).sum();
+        eprintln!(
+            "{what}: {} bytes, {counted} tables counted, {tree} in the tree",
+            text.len()
+        );
+        // Never fewer than the tree, and at most twice it: only the parent is named again.
+        assert!(
+            counted >= tree && counted <= 2 * tree,
+            "{what}: {counted} against {tree}"
+        );
+        // And the file is read: the limit is not what refuses it.
+        assert_eq!(telltale_config::check_depth(text), Ok(()), "{what}");
+        most = most.max(counted);
+    }
+    assert!(most >= 50_000, "the files were not built: {most}");
+    assert!(
+        3 * most <= 2 * max,
+        "the densest file makes {most} tables; the limit {max} is less than one and a half times that"
+    );
+}

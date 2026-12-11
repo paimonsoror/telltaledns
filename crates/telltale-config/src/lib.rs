@@ -31,7 +31,9 @@ use std::path::Path;
 
 use toml::{Table, Value};
 
-pub use depth::{MAX_LEVELS, MAX_NAME_PARTS, MAX_NESTING, TooDeep, check_depth};
+pub use depth::{
+    MAX_LEVELS, MAX_NAME_PARTS, MAX_NESTING, MAX_TABLES, TooDeep, check_depth, table_count,
+};
 pub use env::{ENV_PREFIX, SITE_VAR, SiteEnv};
 pub use schema::*;
 pub use types::{ByteSize, Cidr, ListenAddr, SafeString, parse_octal_mode, parse_rfc3339};
@@ -131,8 +133,8 @@ impl Loader {
         for (origin, text) in &self.layers {
             match text {
                 Err(msg) => errors.push(ConfigError::new(origin.clone(), msg)),
-                // REQ: OPS-005, CLU-003 — the depth first: a text nested too deeply is an error
-                // before anything is built from it.
+                // REQ: OPS-005, CLU-003 — the limits first: a text nested too deeply, or that makes
+                // too many tables, is an error before anything is built from it.
                 Ok(text) => match check_depth(text)
                     .map_err(|e| e.to_string())
                     .and_then(|()| text.parse::<Table>().map_err(|e| e.to_string()))

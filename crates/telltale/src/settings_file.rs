@@ -767,8 +767,9 @@ pub(crate) fn render(file: &SettingsFile) -> Result<String, String> {
     Ok(text)
 }
 
-/// Reads a settings file: the size and the depth are checked before anything is parsed, a file from
-/// a newer format is refused whole before its fields are looked at, and unknown fields are refused.
+/// Reads a settings file: the size, the depth and the number of tables are checked before anything
+/// is parsed, a file from a newer format is refused whole before its fields are looked at, and
+/// unknown fields are refused.
 pub(crate) fn parse(text: &str) -> Result<SettingsFile, String> {
     if text.len() > MAX_BYTES {
         return Err(format!(
@@ -776,10 +777,16 @@ pub(crate) fn parse(text: &str) -> Result<SettingsFile, String> {
             text.len()
         ));
     }
-    // REQ: API-014 (ADR-268, ADR-269) — reading a file has a bounded depth and cost whatever its
-    // shape.
-    telltale_config::check_depth(text)
-        .map_err(|e| format!("the settings file is not valid: {e}"))?;
+    // REQ: API-014 (ADR-268, ADR-269) — reading a file has a bounded depth, a bounded number of
+    // tables and a cost in proportion to its size, whatever its shape.
+    telltale_config::check_depth(text).map_err(|e| match e {
+        // What to do about too many tables depends on where the text came from: here it is an
+        // export, which can be taken a few kinds at a time.
+        telltale_config::TooDeep::Tables { .. } => format!(
+            "the settings file is not valid: {e} (a settings file: export fewer kinds at a time, with --kind)"
+        ),
+        _ => format!("the settings file is not valid: {e}"),
+    })?;
     let mut table: toml::Table = text.parse().map_err(|e| format!("not a TOML file: {e}"))?;
     let format = table
         .get("telltale_settings")
