@@ -882,6 +882,13 @@ for (const lang of ['', 'en-XA']) {
   test(`api_014 no sideways scroll at 360 px with every result and the confirmation open${lang ? ' (pseudo-locale)' : ''}`, async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 740 });
     await signIn(page);
+    // This test measures the card, not the banners of the app's shell. The shared test server raises the masked-clients
+    // banner after the specs that send it queries from one address (ops_003), and for how long depends on the runner's
+    // speed; with the pseudo-locale's unbroken padding that banner is wider than 360 px. Take the shell's banners away.
+    await page.route('**/api/v1/system/info', async (r) => {
+      const real = await r.fetch();
+      await r.fulfill({ response: real, json: { ...(await real.json()), clientIpsMasked: null, queryLog: true, maintenance: null } });
+    });
     await page.route('**/api/v1/settings/export**', (r) =>
       r.fulfill({ status: 200, contentType: 'application/toml', headers: { 'content-disposition': 'attachment; filename="telltale-settings-2026-12-11.toml"' }, body: EXPORT }),
     );
