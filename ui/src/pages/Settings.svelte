@@ -18,6 +18,7 @@
   import DevPackStub from '../lib/devpack/DevPackStub.svelte';
   import LanguageSetting from '../lib/components/LanguageSetting.svelte';
   import ApiExplorerStub from '../lib/components/ApiExplorerStub.svelte';
+  import SettingsTransferStub from '../lib/components/SettingsTransferStub.svelte';
   import { tr } from '../lib/i18n';
   import T from '../lib/i18n/T.svelte';
   const { t, tn } = tr('settings');
@@ -1143,6 +1144,10 @@
     </p>
   {:else if tab === 'backup' && can('admin')}
     <!-- REQ: API-007 (T6.7) — moved here from the System tab. -->
+    <!-- REQ: API-014 (T47.3) — the two apart, and the export and import card below the backup. -->
+    <p class="muted small" data-testid="backup-explainer">
+      <T ctx="settings" msg={'<strong>Backup</strong>: this whole node, with its users, tokens and history, to restore on a new machine. <strong>Export</strong>: only the settings you made by hand, to set up another install.'} {strong} />
+    </p>
     <section class="card" data-testid="backup-tab">
       <h2>{t('Backup')}<HelpButton id="backup" /></h2>
       <p>
@@ -1153,6 +1158,7 @@
         <T ctx="settings" msg={"It holds password hashes, so keep it private. The query log isn't included; for that, run <createcmd/> on the server."} {createcmd} />
       </p>
     </section>
+    <SettingsTransferStub />
   {/if}
   </TabPanel>
 </div>

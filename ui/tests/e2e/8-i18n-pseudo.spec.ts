@@ -257,6 +257,70 @@ test('api_012 pseudo locale leaves no literal text: anomalies', async ({ page })
   await clean(page, sent);
 });
 
+// REQ: API-014 (T47.3) — a settings file as the export writes it (a mock's answer), and two small files for the import: one
+// with an entry of every outcome the real server gives (add, conflict with a config file's list, refused for an unknown group,
+// needs a value, left out as expired), and one that can be applied.
+const SETTINGS_HEAD = (kinds: string) => `[telltale_settings]\nformat = 1\ncreated = "2026-12-11T00:00:00Z"\nfrom = "0.11.0"\nkinds = [${kinds}]\n`;
+const SETTINGS_EXPORT = `${SETTINGS_HEAD('"upstream", "list", "client", "record"')}inherited_left_out = true
+
+[[telltale_settings.left_out]]
+kind = "upstream"
+name = "i18n-path-upstream"
+reason = "path"
+
+[[telltale_settings.left_out]]
+kind = "list"
+name = "i18n-file-list"
+reason = "file"
+
+[[telltale_settings.values_removed]]
+kind = "upstream"
+name = "i18n-corp"
+fields = ["url", "headers.Authorization"]
+
+[[upstream]]
+name = "i18n-corp"
+url = "https://dns.example/dns-query?key="
+
+[[client]]
+name = "i18n-tv"
+match = ["aa:bb:cc:dd:ee:ff"]
+`;
+const SETTINGS_FILE = `${SETTINGS_HEAD('"upstream", "list", "client", "rule"')}
+[[telltale_settings.values_removed]]
+kind = "upstream"
+name = "i18n-corp"
+fields = ["url"]
+
+[[upstream]]
+name = "i18n-corp"
+url = "https://127.0.0.1:9/dns-query?key="
+
+[[list]]
+name = "e2e-block"
+rules = ["||i18n.example^"]
+
+[[client]]
+name = "i18n-new"
+match = ["192.0.2.71"]
+
+[[client]]
+name = "i18n-bad"
+match = ["192.0.2.72"]
+groups = ["no-such-group"]
+
+[[rule]]
+id = "i18n-old"
+action = "block"
+domain = "i18n-old.example.com"
+expires = "2020-01-01T00:00:00Z"
+`;
+const SETTINGS_ONE = `${SETTINGS_HEAD('"client"')}
+[[client]]
+name = "i18n-new"
+match = ["192.0.2.71"]
+`;
+
 test('api_012 pseudo locale leaves no literal text: settings', async ({ page }) => {
   const sent = await watch(page);
   await signIn(page);
@@ -266,7 +330,30 @@ test('api_012 pseudo locale leaves no literal text: settings', async ({ page }) 
   expect(await leftovers(page), 'the support package preview').toEqual([]);
   // API-007 — the backup card has a tab of its own (and the tab strip shows its label).
   await open(page, '/settings?tab=backup', '[data-testid="backup-tab"]');
+  await expect(page.getByTestId('settings-transfer')).toBeVisible();
   expect(await leftovers(page), 'the Backup & restore tab').toEqual([]);
+  // API-014 (T47.3) — the export and import card. The export is the server's file as a mock sends it (the page shows names
+  // from its header, and the file is no JSON: the names stay under translate="no"); the import is the real server's preview of a
+  // small file that has one entry of every kind of outcome, then a file that can be applied, up to its confirmation.
+  await page.route('**/api/v1/settings/export**', (r) =>
+    r.fulfill({ status: 200, contentType: 'application/toml', headers: { 'content-disposition': 'attachment; filename="telltale-settings-2026-12-11.toml"' }, body: SETTINGS_EXPORT }),
+  );
+  await page.getByTestId('export-run').click();
+  await expect(page.getByTestId('export-result')).toBeVisible();
+  expect(await leftovers(page), 'the settings export, with what it left out and what it took out').toEqual([]);
+  await page.getByTestId('import-file').setInputFiles({ name: 'settings.toml', mimeType: 'application/toml', buffer: Buffer.from(SETTINGS_FILE) });
+  await page.getByTestId('import-preview').click();
+  await expect(page.getByTestId('import-result')).toBeVisible();
+  await expect(page.getByTestId('import-problems')).toBeVisible();
+  expect(await leftovers(page), 'the settings import preview, every outcome').toEqual([]);
+  await page.getByTestId('import-file').setInputFiles({ name: 'one.toml', mimeType: 'application/toml', buffer: Buffer.from(SETTINGS_ONE) });
+  await page.getByTestId('import-preview').click();
+  await expect(page.getByTestId('import-apply')).toBeEnabled();
+  await page.getByTestId('import-apply').click();
+  await expect(page.getByTestId('import-confirm')).toBeVisible();
+  expect(await leftovers(page), 'the settings import confirmation').toEqual([]);
+  // Nothing was imported: the confirmation is only looked at.
+  await page.getByTestId('import-confirm-cancel').click();
   await open(page, '/settings?tab=users', '[data-testid="wall-displays"]');
   await page.getByTestId('display-name').fill('i18n pseudo');
   await page.getByTestId('display-create').click();

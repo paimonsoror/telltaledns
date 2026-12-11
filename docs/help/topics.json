@@ -476,6 +476,16 @@
       "docs": "backups-and-moving-to-a-new-machine"
     },
     {
+      "id": "settings-transfer",
+      "title": "Move your settings to another install",
+      "term": "Settings export and import",
+      "summary": "Export writes the settings you made by hand (devices, local names, forwarded domains, quick rules, upstreams, lists, groups, schedules) to one file. Import reads such a file into another install, after a preview of what it would do.",
+      "when": "To set up a second install, or a new one, with what you made on this one, without the users, tokens and history a backup carries.",
+      "example": "Export on the old install, choose the file here on the new one, read the preview, then import. Something that already exists there is left alone, never replaced.",
+      "caution": "The file names your devices with their MAC addresses: keep it private, like a backup. Logins, query values and header values are taken out of it, so an upstream that needed one comes in without it and says so: put the value back. An import can't be undone through the API: download a backup first.",
+      "docs": "exporting-settings"
+    },
+    {
       "id": "support-package",
       "title": "Share what's wrong without sharing yourself",
       "term": "Support package",

@@ -40,6 +40,8 @@ const PAGES: [string, string, string][] = [
   ['Settings: query handling', '/settings?tab=queries', 'h1'],
   ['Settings: cluster', '/settings?tab=cluster', 'h1'],
   ['Settings: backup', '/settings?tab=backup', '[data-testid="backup-tab"]'],
+  // REQ: API-014 (T47.3) — the card for the settings export and import is a chunk loaded when the tab opens.
+  ['Settings: backup, export and import', '/settings?tab=backup', '[data-testid="settings-transfer"]'],
   ['Wall display', '/wall', '[data-testid="wall-area"]'],
 ];
 

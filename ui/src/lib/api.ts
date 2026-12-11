@@ -56,10 +56,12 @@ function qs(q?: Query): string {
 async function call<T>(
   method: string,
   path: string,
-  opts: { query?: Query; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal } = {},
+  // `text`: a body that is text as it is (a settings file), not JSON.
+  opts: { query?: Query; body?: unknown; text?: string; headers?: Record<string, string>; signal?: AbortSignal } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { accept: 'application/json', ...opts.headers };
   if (opts.body !== undefined) headers['content-type'] = 'application/json';
+  if (opts.text !== undefined) headers['content-type'] = 'text/plain; charset=utf-8';
   if (method !== 'GET' && csrf) headers['x-csrf-token'] = csrf;
   let res: Response;
   try {
@@ -67,7 +69,7 @@ async function call<T>(
       method,
       headers,
       credentials: 'same-origin',
-      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      body: opts.text !== undefined ? opts.text : opts.body === undefined ? undefined : JSON.stringify(opts.body),
       signal: opts.signal,
     });
   } catch {
@@ -197,6 +199,19 @@ export const api = {
     return { blob, name, id: res.headers.get('x-support-package-id') ?? undefined, manifest: await manifestOf(blob) };
   },
   supportMap: async (id: string) => (await callFile('GET', `/system/support-package/${encodeURIComponent(id)}/map`, undefined)).blob(),
+  // REQ: API-014 (ADR-268, T47.3) — the settings file: export the kinds (the TOML as text and the name it is saved under),
+  // and read one back: a preview (the dry run, the default), or with `version` (the preview's configVersion) the import.
+  settingsExport: async (kinds: string[]) => {
+    const res = await callFile('GET', `/settings/export${qs({ kinds: kinds.join(',') })}`, undefined);
+    const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'telltale-settings.toml';
+    return { text: await res.text(), name };
+  },
+  settingsImport: (text: string, o: { kinds: string[]; version?: number }) =>
+    call<S['SettingsImport']>('POST', '/settings/import', {
+      text,
+      query: { kinds: o.kinds.join(','), dryRun: o.version === undefined ? undefined : false },
+      headers: o.version === undefined ? {} : { 'if-match': `"${o.version}"`, 'idempotency-key': newKey() },
+    }),
   // REQ: OPS-004 — "Check now" (admin).
   checkUpdates: () => post<S['UpdateStatus']>('/system/update-check'),
   // `scope`: `cluster` (default, every node), `node:<id>`, or `site:<name>` (CLU-002).

@@ -102,8 +102,13 @@ for (const role of ['operator', 'viewer'] as const) {
       await expect(other.getByRole('tab', { name: BACKUP_TAB })).toHaveCount(0);
       await expect(other.getByTestId('backup-tab')).toHaveCount(0);
       await expect(other.getByRole('link', { name: 'Download a backup' })).toHaveCount(0);
+      // REQ: API-014 (T47.3) — nor the card for the settings export and import, nor the line that tells it from the backup.
+      await expect(other.getByTestId('settings-transfer')).toHaveCount(0);
+      await expect(other.getByTestId('backup-explainer')).toHaveCount(0);
       // The server refuses them too: the tab is only where an admin finds the button.
       expect((await other.request.get('/api/v1/backup')).status()).toBe(403);
+      // The roles of the settings export are as before (an operator may call it; the page is the administrators').
+      if (role === 'viewer') expect((await other.request.get('/api/v1/settings/export')).status()).toBe(403);
     } finally {
       await context.close();
     }
