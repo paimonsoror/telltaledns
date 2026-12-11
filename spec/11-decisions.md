@@ -5961,6 +5961,34 @@ REQ: API-014, API-002, AGT-004, CLU-003.
 
 REQ: NFR-001, OPS-001, API-014.
 
+## ADR-270 — Device names from reverse DNS: asked like a client's PTR query, in the background, last in the naming order, and only a name (Proposed)
+
+**Context:** API-015 (community request 2026-12-10), API-010, FLT-006, `spec/06` "Client naming". Many networks already name their devices in reverse DNS: an Active Directory or BIND server keeps a PTR record for every DHCP client. Devices nobody named in TelltaleDNS, and that no router or mDNS names, show only as addresses. `spec/06` listed "reverse PTR via the conditional-forwarding upstream" as a naming source, ahead of mDNS, but it was never built. A device's address is private information: sent to a public resolver, it says what is on the network, so the lookups must stay where the operator says.
+
+**Decision:**
+- **`[reverse_dns]`, shared:** `enabled` (off by default) and `networks` (addresses or networks; empty: every address). Only an address it covers is named or looked up. It's a one-of section like `[exclusions]`: `PUT`/`DELETE /api/v1/reverse-dns/default` (scope `config:write:reverse_dns`), MCP `plan_set_reverse_dns`, a card in Settings. Turning it on or off, or changing the networks, needs no restart.
+- **Asked like a client's PTR query, as the node itself** (`Pipeline::lookup_ptr`, an unknown device: the `default` group): local names (including the automatic PTR of a local record) and zones first; then, for a private address (RFC 6303), the same rule as for clients (`private_ptr_answered_here`): only an explicit `[[route]]` sends it out, while `[special] private_ptr_nxdomain` is on; then the routes (forwarded domains, stub zones) and the upstreams through `lookup_internal`, cached and coalesced like any answer. No query event: the lookups are not in the query log, the analytics, dnstap, or the event sinks. The first PTR in the answer names the address (a CNAME chain before it, RFC 2317, is passed over), shown without the final dot.
+- **Last in the naming order:** a name given to the device, then its router's DHCP name, mDNS, and the names the other nodes' routers and mDNS know, then reverse DNS. So turning it on changes no name shown today, it only fills in unnamed devices. `spec/06` placed reverse PTR before mDNS; the owner chose last (2026-12-10), and `spec/06` now says so.
+- **In the background, never on the DNS path:** `device_name` (the query log, the live view, top lists, a device's page) asks for an unnamed covered address it can't name; a bounded queue (4,096) and one task answer the requests, at most 20 a second. A name is kept for its TTL, clamped to an hour to a day; no name for an hour; a failure keeps the last name and asks again after five minutes. An expired name is still shown until its new answer arrives. Up to 10,000 addresses, in memory (until a restart).
+- **Only a name:** a reverse-DNS name never identifies a device (no group, no rules, no `[[client]]` match), since whoever controls the PTR record chooses it, and a public address's PTR belongs to someone else.
+- **Per node:** each node looks up the addresses it shows; the setting is shared, so every node names a device the same way. The names are not exchanged between nodes (`devices.names`).
+
+**Alternatives considered:**
+- *Run the lookup through the client path (`handle_sync`) from loopback.* The same answer, but every lookup would be a query event of the node itself (the log, top lists, anomalies), and the device's filtering would apply. Not chosen.
+- *Look up every client the aggregator sees.* Complete, but a hook on the telemetry thread for every query. Not chosen: an address nobody looks at needs no name, and the shown ones are exactly those that do.
+- *Prefetch this hour's top clients every few minutes.* Names would be ready before anyone looks. Deferred: the first look shows the address and, a moment later, the name.
+- *Reverse PTR before mDNS, as `spec/06` had it.* Names shown today would change when it's turned on. Not chosen.
+- *Use a PTR name to identify devices (`match = ["hostname:..."]`).* FLT-006 lists hostnames; a PTR record isn't the device's to set. Not chosen here.
+
+**Consequences:**
+- With `networks` empty and `[special] private_ptr_nxdomain` on, private addresses are looked up only through local names and routes, and public client addresses go to the upstreams, which then see them; the documentation says to list the networks one's own reverse zones cover.
+- The names live in memory: after a restart, each shown address is looked up again. A cluster's nodes may each ask the same address once.
+- A new top-level section: in a cluster, upgrade the replicas before the primary, as for every release.
+
+**Checks that pin the decision:** `api_015_reverse_names_are_asked_like_a_clients_ptr`, `api_015_reverse_dns_names_only_devices_without_another_name`, `api_015_only_covered_addresses_are_asked_for`, `api_015_asked_once_then_named`, `api_015_reverse_dns_override_and_revert`, `api_015_reverse_dns_routes_need_their_scope`, `api_015_reverse_dns_config`.
+
+REQ: API-015, API-010, FLT-006.
+
 ## ADR-271 — Plans that remove an upstream, an upstream group, a list, a group or a forwarded domain, and where each entry comes from in `get_config` (Accepted)
 
 **Context:** API-016, AGT-001, AGT-002, AGT-007, AGT-009, API-002, CLU-013; ADR-069, ADR-268; GitHub issue #201 (slice A). The MCP catalog (`spec/13`) can add or change an upstream, an upstream group, a list and a client group (`plan_update_upstreams`, `plan_add_list`, `plan_update_group`) and a forwarded domain (`plan_forward_domain`), but cannot remove any of them, although the REST API can: `DELETE /api/v1/upstreams/{name}`, `/upstream-groups/{name}`, `/lists/{name}`, `/groups/{name}` and `/forwards/{domain}`, each with `?dryRun=true`, `If-Match` and `Idempotency-Key`, each behind its own agent scope. `get_config` returns the section readers' rows, which do not say whether a name comes from a config file, was made through the API or UI, replaces a file's entry, or is a file's entry the API or UI left out; `GET /api/v1/config/entries` and the `telltale://config` resource already say so (`source`: `file`, `added`, `override`, `hidden`). A `DELETE` does one of four things by that source (ADR-069), and the dry run's sentence for it was the same for all four, and for a list said that its blocks stop even when the delete put the config file's list back. There is no REST resource for `[[route]]`; the API's only routes are forwarded domains.
