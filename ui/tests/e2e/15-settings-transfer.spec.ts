@@ -524,7 +524,11 @@ test('api_014 import: the confirmation takes the focus, Escape closes it and giv
   await card(page).getByTestId('import-file').setInputFiles(file(ONE));
   await card(page).getByTestId('import-preview').click();
   const apply = card(page).getByTestId('import-apply');
+  // The button is there from the start and stays disabled until the preview has answered; a disabled button takes no
+  // focus, so wait for it (a slow runner pressed Enter on nothing).
+  await expect(apply).toBeEnabled();
   await apply.focus();
+  await expect(apply).toBeFocused();
   await page.keyboard.press('Enter');
   const confirm = card(page).getByTestId('import-confirm');
   await expect(confirm).toBeVisible();
