@@ -13,12 +13,14 @@
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
   import KeepInGit from './KeepInGit.svelte';
-  import { tr } from '../i18n';
+  import { own, tr } from '../i18n';
   import T from '../i18n/T.svelte';
   const { t, tn } = tr('settingsTransfer');
 
   /** At most this many rows of one table are drawn. */
   const LIST_MAX = 100;
+  /** The names of the entries to add are on show, not behind their heading, when there are this many or fewer. */
+  const ADDED_OPEN = 10;
 
   const label: Record<string, string> = {
     upstream: t('Upstreams'),
@@ -32,7 +34,9 @@
     rule: t('Quick rules'),
     anomaly_mute: t('Anomaly mutes'),
   };
-  const kindName = (k: string) => label[k] ?? k;
+  // A word the server or a file gives (a kind, an outcome, a reason) is looked up with `own()`: `constructor` and `__proto__` are
+  // words like any other, never a member of the table's object.
+  const kindName = (k: string) => own(label, k) ?? k;
   /** Why an entry is not in a file (the header's `left_out`). */
   const reasons: Record<string, string> = {
     file: t('A config file defines it, so it travels with the config files.'),
@@ -99,10 +103,12 @@
   let importError = $state<unknown>(null);
   /** A preview, and the file and kinds it was made for. */
   let previewOf = $state.raw<{ gen: number; kinds: string; result: S['SettingsImport'] } | null>(null);
+  /** The answer to an apply: what was imported, or (`applied: false`) that nothing was left to add. */
   let done = $state.raw<S['SettingsImport'] | null>(null);
   let confirming = $state(false);
   let applyButton = $state<HTMLButtonElement | null>(null);
   let confirmHeading = $state<HTMLElement | null>(null);
+  let doneHeading = $state<HTMLElement | null>(null);
 
   /** The preview on show: only a preview of exactly this file and these kinds. */
   const result = $derived(previewOf && file && previewOf.gen === file.gen && previewOf.kinds === kindsKey ? previewOf.result : null);
@@ -112,11 +118,13 @@
   const refused = $derived(summary.refused ?? 0);
   const canApply = $derived(result !== null && toAdd > 0 && refused === 0 && !busy);
   const entries = $derived(result?.entries ?? []);
+  /** Entries per kind and outcome (maps: the words are the server's). */
   const tally = $derived.by(() => {
-    const by: Record<string, Record<string, number>> = {};
+    const by = new Map<string, Map<string, number>>();
     for (const e of entries) {
-      const k = (by[e.kind] ??= {});
-      k[e.outcome] = (k[e.outcome] ?? 0) + 1;
+      const k = by.get(e.kind) ?? new Map<string, number>();
+      k.set(e.outcome, (k.get(e.outcome) ?? 0) + 1);
+      by.set(e.kind, k);
     }
     return by;
   });
@@ -131,8 +139,11 @@
 
   async function choose(input: HTMLInputElement) {
     const f = input.files?.[0];
-    // So that the same path chosen again (after the file was edited) is a new choice.
+    // So that the same path chosen again (after the file was edited) is a new choice. (The "Chosen:" line is where the page
+    // names the file: the box itself reads "No file chosen" again.)
     input.value = '';
+    // Each choice is a generation of its own: a file that is read after a later choice was made is no longer the one chosen.
+    const mine = ++gen;
     file = null;
     previewOf = null;
     done = null;
@@ -146,9 +157,9 @@
     }
     try {
       const text = new TextDecoder('utf-8', { fatal: true }).decode(await f.arrayBuffer());
-      file = { label: `${f.name} (${bytes(f.size)})`, text, gen: ++gen };
+      if (mine === gen) file = { label: `${f.name} (${bytes(f.size)})`, text, gen: mine };
     } catch {
-      fileError = t('This file is not UTF-8 text, so it is not a settings file.');
+      if (mine === gen) fileError = t('This file is not UTF-8 text, so it is not a settings file.');
     }
   }
 
@@ -191,6 +202,9 @@
       done = await api.settingsImport(f.text, { kinds: p.kinds.split(','), version: p.result.configVersion });
       previewOf = null;
       confirming = false;
+      // The button that was pressed is gone: the answer takes the focus (not the page's body).
+      await tick();
+      doneHeading?.focus();
     } catch (e) {
       importError = e;
       confirming = false;
@@ -235,6 +249,20 @@
 
 {#snippet mono(x: string)}<span class="mono" translate="no">{x}</span>{/snippet}
 
+<!-- What went wrong: the page's own sentence, then the server's message and hint. For a change since the preview (412) the
+     page's sentence is all: the server's hint speaks to a program (retry with If-Match), which a person in a browser cannot. -->
+{#snippet problem(e: unknown)}
+  {@const said = lead(e)}
+  <div data-testid="transfer-error">
+    {#if e instanceof ApiError && e.status === 412}
+      <ErrorNote error={new Error(said)} />
+    {:else}
+      {#if said}<p class="small"><strong>{said}</strong></p>{/if}
+      <ErrorNote error={e} />
+    {/if}
+  </div>
+{/snippet}
+
 {#snippet kindBoxes(group: Record<string, boolean>, id: string)}
   {#each KINDS as k (k)}
     <label class="check">
@@ -267,13 +295,7 @@
         {exporting ? t('Working…') : t('Download the settings file')}
       </button>
     </div>
-    {#if exportError}
-      {@const said = lead(exportError)}
-      <div data-testid="transfer-error">
-        {#if said}<p class="small"><strong>{said}</strong></p>{/if}
-        <ErrorNote error={exportError} />
-      </div>
-    {/if}
+    {#if exportError}{@render problem(exportError)}{/if}
 
     {#if exported}
       <div class="result" role="status" data-testid="export-result">
@@ -303,7 +325,7 @@
                     <tr>
                       <td>{kindName(l.kind)}</td>
                       <td class="name mono" translate="no">{shown(l.name)}</td>
-                      <td class="small">{reasons[l.reason] ?? shown(l.reason)}</td>
+                      <td class="small">{own(reasons, l.reason) ?? shown(l.reason)}</td>
                     </tr>
                   {/each}
                 </tbody>
@@ -350,7 +372,7 @@
     </label>
     {#if fileError}<p class="notice bad small" role="alert" data-testid="import-file-error">{fileError}</p>{/if}
     {#if file}
-      <p class="small muted"><T ctx="settingsTransfer" msg={'Chosen: <mono>{label}</mono>'} params={{ label: file.label }} {mono} /></p>
+      <p class="small" role="status"><T ctx="settingsTransfer" msg={'Chosen: <mono>{label}</mono>'} params={{ label: file.label }} {mono} /></p>
     {/if}
     <details data-testid="import-kinds">
       <summary>{t('Kinds to read')}</summary>
@@ -366,13 +388,7 @@
       </button>
     </div>
 
-    {#if importError}
-      {@const said = lead(importError)}
-      <div data-testid="transfer-error">
-        {#if said}<p class="small"><strong>{said}</strong></p>{/if}
-        <ErrorNote error={importError} />
-      </div>
-    {/if}
+    {#if importError}{@render problem(importError)}{/if}
     {#if stale}
       <p class="notice small" role="status" data-testid="import-stale">{t('The kinds changed since the preview: preview the file again.')}</p>
     {/if}
@@ -402,7 +418,7 @@
               {#each result.kinds as k (k)}
                 <tr data-testid={`import-kind-${k}`}>
                   <td>{kindName(k)}</td>
-                  {#each OUTCOMES as o (o)}<td class="num">{num(tally[k]?.[o] ?? 0)}</td>{/each}
+                  {#each OUTCOMES as o (o)}<td class="num">{num(tally.get(k)?.get(o) ?? 0)}</td>{/each}
                 </tr>
               {/each}
             </tbody>
@@ -417,7 +433,7 @@
                   <tr>
                     <td>{kindName(e.kind)}</td>
                     <td class="name mono" translate="no">{e.name}</td>
-                    <td><span class="badge {outcomeClass[e.outcome] ?? ''}">{outcomeName[e.outcome] ?? e.outcome}</span></td>
+                    <td><span class="badge {own(outcomeClass, e.outcome) ?? ''}">{own(outcomeName, e.outcome) ?? e.outcome}</span></td>
                     <td class="small">
                       {#if e.reason}<div>{e.reason}</div>{/if}
                       {#if e.outcome === 'needs_value' && e.fields?.length}
@@ -437,12 +453,12 @@
           {#if problems.length > LIST_MAX}<p class="muted small">{t('{n} more are not shown.', { n: num(problems.length - LIST_MAX) })}</p>{/if}
           {#if (summary.needs_value ?? 0) > 0}
             <p class="muted small">
-              {t('Needs a value: a credential was taken out of the entry when the file was written, so the entry is not created. Make it in the web UI, or put the value in the file (an address with its login, a header value) and preview again.')}
+              {t('Needs a value: a credential was taken out of the entry when the file was written, so the entry is not created. Make it in the web UI, or put the value back in the file (a query value in an address, a header value, or the login of a proxy or list address) and preview again.')}
             </p>
           {/if}
         {/if}
         {#if toAdd > 0}
-          <details data-testid="import-added">
+          <details data-testid="import-added" open={toAdd <= ADDED_OPEN}>
             <summary>{tn('Entry to add ({n})', 'Entries to add ({n})', toAdd, { n: num(toAdd) })}</summary>
             <ul class="added">
               {#each addedBy(entries) as [k, names] (k)}
@@ -491,12 +507,10 @@
       </div>
     {/if}
 
-    {#if done}
+    {#if done?.applied}
       <div class="notice ok" role="status" data-testid="import-done">
-        <p>
-          <strong>{tn('Imported {n} entry in one change.', 'Imported {n} entries in one change.', done.summary.add ?? 0, { n: num(done.summary.add ?? 0) })}</strong>
-          {t('The configuration is now at version {n}.', { n: num(done.configVersion) })}
-        </p>
+        <h4 tabindex="-1" bind:this={doneHeading}>{tn('Imported {n} entry in one change.', 'Imported {n} entries in one change.', done.summary.add ?? 0, { n: num(done.summary.add ?? 0) })}</h4>
+        <p>{t('The configuration is now at version {n}.', { n: num(done.configVersion) })}</p>
         <ul class="added">
           {#each addedBy(done.entries) as [k, names] (k)}
             <li><strong>{kindName(k)}</strong>: <span class="mono" translate="no">{names.join(', ')}</span></li>
@@ -510,6 +524,12 @@
         <p class="muted small">{t('Preview the file again to check: nothing should be left to add.')}</p>
       </div>
       {#if done.keepInGit}<KeepInGit toml={done.keepInGit} />{/if}
+    {:else if done}
+      <!-- A 200 that stored nothing: there was nothing left to add when the import ran (a quick rule expired since the preview). -->
+      <div class="notice warn" role="status" data-testid="import-nothing">
+        <h4 tabindex="-1" bind:this={doneHeading}>{t('Nothing was imported.')}</h4>
+        <p>{t('There was nothing left to add when the import ran: an entry may have expired since the preview. Preview the file again to see what is left.')}</p>
+      </div>
     {/if}
   </section>
 </section>
@@ -601,9 +621,12 @@
   .confirm p {
     margin: 0;
   }
-  .confirm h4:focus-visible {
+  h4:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: 2px;
+  }
+  .notice h4 {
+    margin-block-end: 4px;
   }
   details > summary {
     cursor: pointer;

@@ -35,7 +35,10 @@ export function shown(s: string): string {
     const control = c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0x61c || c === 0x200e || c === 0x200f || c === 0x2028 || c === 0x2029 || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
     flat += control ? '?' : ch;
   }
-  return flat.length > 160 ? `${flat.slice(0, 159)}…` : flat;
+  if (flat.length <= 160) return flat;
+  // Not inside a character that takes two code units: the cut is before its first half.
+  const half = flat.charCodeAt(158);
+  return `${flat.slice(0, half >= 0xd800 && half <= 0xdbff ? 158 : 159)}…`;
 }
 
 const ESCAPES: Record<string, string> = { b: '\b', t: '\t', n: '\n', f: '\f', r: '\r', '"': '"', '\\': '\\' };
