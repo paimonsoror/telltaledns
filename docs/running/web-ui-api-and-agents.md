@@ -272,7 +272,7 @@ For agents that start their tools as a subprocess, use the stdio transport. It r
 | `start_maintenance`, `end_maintenance` | put a node in [maintenance](../running.md#taking-a-node-down-for-maintenance) for up to 2 hours (not ready, still answering, alerts paused), or end it (needs `ops:maintenance`; changes at once, audited) |
 | `plan_failover_drill` | plan a [failover drill](../running.md#failover-drills): the preview lists every precondition, the baseline, and the devices (needs `ops:drill` to apply; never a default scope) |
 | `drill_report` | the newest drills, or one report: who followed, who was stuck, time to failover, who came back |
-| `get_config` | one configuration section (no secrets) |
+| `get_config` | one configuration section (no secrets). For groups, lists and upstreams it also returns `entries`: each entry's `kind`, `name` and `source` (where it comes from: `file`, `added`, `override`, `hidden`; see [Removing things](#removing-things)); at most 200 rows (the first 200 in a fixed order, upstreams before upstream groups, each in the node's order; the cap counts rows, not bytes, so names of about 100 characters or more can still push the section and the system information past the 32 KiB an answer holds), and when there are more the answer adds `entriesTruncated: true` and `entriesTotal`, the number there are |
 
 ### Analytics in one query (vqlog)
 `vqlog` is a small query language over the query log, for agents and for you: one query instead of many narrow tools, and never SQL. Stages are separated by `|`:
@@ -345,14 +345,35 @@ Resources read the same REST routes with the agent's token, so scopes apply: a p
 | `plan_set_anomaly_mute`, `plan_remove_anomaly_mute` | mute kinds of device anomaly for devices or groups (at least one device or group and one kind; give a note and prefer an end time), or remove the mute | `config:write:anomalies` (+ `config:read`) |
 | `plan_set_ratelimit` | change the per-client rate limit (queries per window, the action, exempt addresses, how clients are grouped) | `config:write:ratelimit` (+ `config:read`) |
 | `plan_update_upstreams` | change or add an upstream server or upstream group | `config:write:upstreams` (+ `config:read`) |
+| `plan_remove_upstream`, `plan_remove_upstream_group` | remove an upstream (it also leaves the upstream groups that list it), or an upstream group; [what a removal does](#removing-things) depends on where the entry comes from | `config:write:upstreams` |
+| `plan_remove_list`, `plan_remove_group` | remove a filter list, or a client group | `config:write:lists`, `config:write:groups` |
+| `plan_remove_forward` | stop forwarding a domain that was forwarded through the API or UI | `config:write:forwards` |
 | `apply_plan`, `discard_plan`, `list_plans` | make the planned change; drop a plan; list yours | the plan's scope |
+
+#### Removing things
+A remove tool plans the REST `DELETE` of the entry (the same dry run, `If-Match` and refusals), so the agent needs only the scope of that kind of entry, and what it does depends on where the entry comes from, which is the `source` of its row in `get_config`'s `entries`:
+
+| `source` | The removal | Planning the same removal again |
+|---|---|---|
+| `added` (made through the API or UI, no config file defines it) | deletes it | is refused: there is nothing of that name |
+| `override` (made through the API or UI, replaces a config file's entry) | removes the override: the config file's entry applies again | hides the file's entry |
+| `file` (only a config file defines it) | **hides** it, for the whole cluster; the config file is not edited | brings it back |
+| `hidden` (a config file's entry that was hidden; not in the section's own list) | brings the file's entry back | hides it again |
+
+The plan's `impact` says which of these happened, and `preview.after` is the result: an entry there means it stays. The `source` labels are the answering node's own: after a failover the new primary can label an entry differently from what a removal does to it, so read `preview.after` before you apply. Forwarded domains are the exception: one this node's config file defines is refused (`409`), and one a promoted primary inherited from the cluster version is hidden, and removing it again is `404` (use `plan_forward_domain` to make it again).
+
+Removing an upstream also takes it out of the members and backups of each upstream group that lists it (each such group is stored as an override of the file's group, so this adds stored entries that shadow the file), and is refused when it is a group's only member. Removing a hidden upstream again brings it back but does not put it back into the groups it was taken out of: they keep the change stored for them (list it again with `plan_update_upstreams`). An upstream group is refused while a client group or a `[[route]]` names it, a list while a group's `lists` names it, and a client group while the configuration still names it (the refusal says where). A cluster whose configuration comes from Git, a replica with no primary and a token restricted to a group get no plan at all, with the route's own answer; on a pinned cluster the plan is made (the preview changes nothing) and `apply_plan` is refused until it is unpinned.
+
+Queries that match no `[[route]]` use the upstream group `default`, so an agent plans its removal (`plan_remove_upstream_group`) only where an operator approves each plan (`[agents] require_approval = true`); otherwise the tool says so and stores no plan.
+
+There is no tool for `[[route]]` entries as such: the API has no resource for them, and `get_config` has no `routes` section. Forwarded domains are the routes the API manages (`plan_forward_domain`, `plan_remove_forward`, the `forwards` section, which shows each domain and its servers but not its upstream group); a route that names a client group or a query type exists only in the config file. A removal never edits a config file, and the stored entries (including the ones that hide a file's entry) stay in the cluster until they are removed again; [`telltale ctl export-settings`](../running.md#exporting-settings) writes the entries made by hand as one file.
 
 A few low-risk operations act at once, without a plan, and are audited like any change: `flush_cache` (`ops:cache`), `pause_blocking` for 1 to 60 minutes and `resume_blocking` (`ops:pause`), `acknowledge_anomalies` (`ops:anomalies`), and `start_maintenance` for up to 2 hours and `end_maintenance` (`ops:maintenance`; the reason is shown with the window). Three checks change nothing but reach out from the node, so they're audited too and need the scope that would save the entry: `check_upstream` (`config:write:upstreams`) and `check_list` (`config:write:lists`) try a draft before a plan adds it, and `check_configured_list` (`config:write:lists`) is **Check now** of a list already configured, on the node that downloads lists (see [Filter lists](../running.md#filter-lists)). **Refresh now** is an operator's button: agent tokens are refused, and it has no tool. Every write tool needs a `reason`.
 
 **How the tools behave:**
 - **Cluster-wide by default.** `get_overview`, `top_items`, `search_queries`, `latency_breakdown`, and `get_client_profile` take `scope` (`cluster`, `site:<name>`, `node:<name>`, `node:local`), and every result has `missingNodes`: the nodes in scope that didn't answer within 2 seconds, so a partial answer is never mistaken for a whole one. Upstream health and anomalies are the connected node's own.
 - **Side effects are stated.** Each tool's description starts with what it does ("Read-only.", "Plans a change", "Changes at once"), and its MCP annotations agree (`readOnlyHint`, `destructiveHint`).
-- **Same checks as REST.** Every tool calls the REST API with the agent's own token, so its scopes, group restriction, rate limit, privacy level, and the kill switch all apply. A tool the token can't use answers with an error. The rate limit counts tool calls (requests to `/mcp`, and each message of a JSON-RPC batch, which holds at most 16), not the REST reads a tool makes, and the audit log records the agent's own address for changes made through a tool.
+- **Same checks as REST.** Every tool calls the REST API with the agent's own token, so its scopes, group restriction, rate limit, privacy level, and the kill switch all apply. A tool the token can't use answers with an error. The one extra rule is a tool's own: `plan_pin_version`, `plan_unpin` and the removal of the upstream group `default` (`plan_remove_upstream_group`) are planned only where an operator approves each plan. The rate limit counts tool calls (requests to `/mcp`, and each message of a JSON-RPC batch, which holds at most 16), not the REST reads a tool makes, and the audit log records the agent's own address for changes made through a tool.
 - **Capped results.** Results stop at 200 rows / 32 KiB, with a note to narrow or page.
 - **Stable catalog.** It's committed as `docs/api/mcp-tools.json`, and CI checks it with the official MCP SDK (`deploy/mcp-e2e.sh`).
 

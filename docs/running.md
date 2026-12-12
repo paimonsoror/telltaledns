@@ -3753,6 +3753,9 @@ Moved to [Web UI, API and agents](running/web-ui-api-and-agents.md#mcp-model-con
 ### Analytics in one query (vqlog)
 Moved to [Web UI, API and agents](running/web-ui-api-and-agents.md#analytics-in-one-query-vqlog).
 
+#### Removing things
+Moved to [Web UI, API and agents](running/web-ui-api-and-agents.md#removing-things).
+
 ### Plans and approval
 Moved to [Web UI, API and agents](running/web-ui-api-and-agents.md#plans-and-approval).
 <!-- stubs:end AI agents and automation -->

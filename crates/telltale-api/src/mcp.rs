@@ -768,7 +768,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "get_config",
-            description: "Read-only. One section of the running configuration, as the API shows it (no secrets): groups, lists, devices (clients), upstreams, local names (records), authoritative zones (zones), or forwarded domains (forwards). Also returns system information.",
+            description: "Read-only. One section of the running configuration, as the API shows it (no secrets): groups, lists, devices (clients), upstreams, local names (records), authoritative zones (zones), or forwarded domains (forwards). Also returns system information. For groups, lists and upstreams it also returns `entries`: {kind, name, source} for each entry (at most 200; entriesTruncated and entriesTotal say when there are more), where source is file, added (made through the API or UI), override (replaces the file's entry) or hidden (a file entry left out, so not in the section's own list). Labels are the answering node's: after a failover they can differ from what a removal does, so read preview.after. They are not the items' own `source` (a list's URL, a forward's file or api). forwards shows plain suffix routes only, not their upstream group.",
             input_schema: || {
                 json!({"type": "object", "properties": {
                 "section": {"type": "string", "enum": ["groups", "lists", "clients", "upstreams", "records", "zones", "forwards"], "description": "Which section."}
@@ -789,13 +789,80 @@ pub fn tools() -> Vec<Tool> {
                 {
                     return Err(format!("unknown section `{section}`"));
                 }
-                Ok(vec![
-                    (section.clone(), format!("/api/v1/{section}")),
-                    ("system".into(), "/api/v1/system/info".into()),
-                ])
+                let mut calls = vec![(section.clone(), format!("/api/v1/{section}"))];
+                // REQ: API-016 (ADR-271) — where each entry comes from: one read, folded in
+                // `call_tool` (under the key `entries`).
+                if let Some(path) = entries_path(&section) {
+                    calls.push((ENTRIES_READ.into(), path));
+                }
+                calls.push(("system".into(), "/api/v1/system/info".into()));
+                Ok(calls)
             },
         },
     ]
+}
+
+/// REQ: API-016 (ADR-271) — the label of `get_config`'s read of `config/entries`; the result
+/// holds it as `entries`.
+const ENTRIES_READ: &str = "configEntries";
+
+/// The kinds of `config/entries` rows a `get_config` section shows, in the order they are listed.
+fn entry_kinds(section: &str) -> &'static [&'static str] {
+    match section {
+        "groups" => &["group"],
+        "lists" => &["list"],
+        "upstreams" => &["upstream", "upstream_group"],
+        _ => &[],
+    }
+}
+
+/// The read of `config/entries` for a section: one kind asks for it, two take every row (one read,
+/// one way to fail) and are cut to their kinds.
+fn entries_path(section: &str) -> Option<String> {
+    match entry_kinds(section) {
+        [] => None,
+        [one] => Some(format!("/api/v1/config/entries?kind={one}")),
+        _ => Some("/api/v1/config/entries".to_owned()),
+    }
+}
+
+/// REQ: API-016 (ADR-271) — `config/entries` rows cut to `{kind, name, source}` (no definition, no
+/// credential), the section's kinds only, kinds in their listed order and each kind in the node's
+/// own order.
+fn fold_entries(kinds: &[&str], raw: &Value) -> Value {
+    let rows = raw
+        .get("items")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut slim: Vec<(usize, Value)> = rows
+        .iter()
+        .filter_map(|e| {
+            let kind = e.get("kind").and_then(Value::as_str)?;
+            let name = e.get("name").and_then(Value::as_str)?;
+            let source = e.get("source").and_then(Value::as_str)?;
+            let rank = kinds.iter().position(|k| *k == kind)?;
+            Some((rank, json!({"kind": kind, "name": name, "source": source})))
+        })
+        .collect();
+    slim.sort_by_key(|(rank, _)| *rank);
+    Value::Array(slim.into_iter().map(|(_, row)| row).collect())
+}
+
+/// REQ: API-016, AGT-009 (ADR-271) — `entries` holds at most [`MAX_ROWS`] rows, as the rows of a
+/// section do: without a bound, a large configuration filled the 32 KiB an answer holds with the
+/// entries (they are read first) and the section and the system information fell off the end.
+/// Returns the rows and, when some were left out, how many there were.
+fn cap_entries(rows: Value) -> (Value, Option<usize>) {
+    let cap = usize::try_from(MAX_ROWS).unwrap_or(usize::MAX);
+    match rows {
+        Value::Array(mut all) if all.len() > cap => {
+            let total = all.len();
+            all.truncate(cap);
+            (Value::Array(all), Some(total))
+        }
+        other => (other, None),
+    }
 }
 
 /// REQ: AGT-007 (T7.1) — what a write tool does: one REST write.
@@ -921,6 +988,37 @@ fn rule_schema(what: &str) -> Value {
         "forMinutes": {"type": "integer", "minimum": 1, "description": "Stop after this many minutes (default: until removed)."},
         "reason": reason_schema()
     }, "required": ["domain", "reason"], "additionalProperties": false})
+}
+
+/// REQ: API-016 (ADR-271) — one `DELETE` of one managed entry: its name stays in one path
+/// segment, and the summary names it (never an address).
+fn remove(a: &Value, segment: &str, arg: &str, what: &str) -> Result<Write, String> {
+    let name = need(a, arg)?;
+    Ok(Write {
+        method: "DELETE",
+        path: format!("/api/v1/{segment}/{}", enc(&name)),
+        body: None,
+        summary: format!("{what} {name}"),
+        merge: None,
+    })
+}
+
+fn remove_schema(arg: &str, described: &str) -> Value {
+    let mut props = serde_json::Map::new();
+    props.insert(
+        arg.to_owned(),
+        json!({"type": "string", "description": described}),
+    );
+    props.insert("reason".into(), reason_schema());
+    json!({"type": "object", "properties": props, "required": [arg, "reason"], "additionalProperties": false})
+}
+
+/// REQ: API-016 (ADR-271) — what a removal does, by where the entry comes from: one text for the
+/// four tools whose entries can be in a config file.
+macro_rules! by_source {
+    () => {
+        "By source (get_config entries): added is deleted, override goes back to the file's entry, file is hidden (the file is not edited), hidden is brought back, so the same removal again undoes it. preview.after non-null: the entry stays."
+    };
 }
 
 /// The write catalog (`spec/13` §3.2). Plans first, then the immediate operations.
@@ -1529,6 +1627,73 @@ pub fn write_tools() -> Vec<WriteTool> {
                 })
             },
         },
+        // REQ: API-016 (ADR-271) — removals: one DELETE of the REST route of the same name, with
+        // that route's scope; what each does to an entry a config file defines is said in the plan.
+        WriteTool {
+            name: "plan_remove_upstream",
+            description: concat!(
+                "Plans a change (nothing changes until apply_plan). Removes an upstream; every upstream group that lists it changes too (an override of each is stored), and it is refused as a group's only member. ",
+                by_source!(),
+                " A brought-back upstream is not put back into the groups it was taken out of. Needs config:write:upstreams."
+            ),
+            input_schema: || remove_schema("name", "The upstream's name (see get_config entries)."),
+            effect: Effect::Plan,
+            destructive: true,
+            write: |a| remove(a, "upstreams", "name", "Remove the upstream"),
+        },
+        WriteTool {
+            name: "plan_remove_upstream_group",
+            description: concat!(
+                "Plans a change (nothing changes until apply_plan). Removes an upstream group; refused while a client group or a route uses it. ",
+                by_source!(),
+                " Queries that match no route use the upstream group `default`, so its removal is planned only where an operator approves each plan ([agents] require_approval). Needs config:write:upstreams."
+            ),
+            input_schema: || {
+                remove_schema(
+                    "name",
+                    "The upstream group's name (see get_config entries).",
+                )
+            },
+            effect: Effect::Plan,
+            destructive: true,
+            write: |a| remove(a, "upstream-groups", "name", "Remove the upstream group"),
+        },
+        WriteTool {
+            name: "plan_remove_list",
+            description: concat!(
+                "Plans a change (nothing changes until apply_plan). Removes a filter list; refused while a group's lists names it. ",
+                by_source!(),
+                " Needs config:write:lists."
+            ),
+            input_schema: || remove_schema("name", "The list's name (see get_config entries)."),
+            effect: Effect::Plan,
+            destructive: true,
+            write: |a| remove(a, "lists", "name", "Remove the list"),
+        },
+        WriteTool {
+            name: "plan_remove_group",
+            description: concat!(
+                "Plans a change (nothing changes until apply_plan). Removes a client group; refused while the configuration still names it (the refusal says where). ",
+                by_source!(),
+                " Needs config:write:groups."
+            ),
+            input_schema: || {
+                remove_schema("name", "The client group's name (see get_config entries).")
+            },
+            effect: Effect::Plan,
+            destructive: true,
+            write: |a| remove(a, "groups", "name", "Remove the client group"),
+        },
+        WriteTool {
+            name: "plan_remove_forward",
+            description: "Plans a change (nothing changes until apply_plan). Stops forwarding a domain made through the API or UI: its names use the normal upstreams again. A forward in this node's config file is refused; one a promoted primary inherited from the cluster is hidden, and removing it again does not bring it back (plan_forward_domain does). Needs config:write:forwards.",
+            input_schema: || {
+                remove_schema("domain", "The forwarded domain (see get_config forwards).")
+            },
+            effect: Effect::Plan,
+            destructive: true,
+            write: |a| remove(a, "forwards", "domain", "Stop forwarding"),
+        },
         // REQ: CLU-013 (T13.2) — pins change what every node serves: plans that need a person's
         // approval (like cluster promotion, spec/13).
         WriteTool {
@@ -2062,7 +2227,7 @@ pub fn prompts() -> Vec<Prompt> {
                 "How far back, like -1h or -24h (default -24h).",
                 false,
             )],
-            text: "Review my upstream DNS servers over {window}.\n\n1. upstream_health: each upstream's health, circuit breaker, failures, and latency.\n2. latency_breakdown by upstream and by stage, for the current and the previous hour.\n3. get_overview (window \"{window}\"): SERVFAIL and latency overall.\n4. get_config section upstreams: the groups and their strategies.\n\nSay which upstreams are healthy, which are slow or failing (with numbers), and whether the strategy fits. If a change would help, propose it with plan_update_upstreams (with a reason) and don't apply it.",
+            text: "Review my upstream DNS servers over {window}.\n\n1. upstream_health: each upstream's health, circuit breaker, failures, and latency.\n2. latency_breakdown by upstream and by stage, for the current and the previous hour.\n3. get_overview (window \"{window}\"): SERVFAIL and latency overall.\n4. The telltale://config resource: each upstream group's members, backup and strategy (get_config section upstreams has each upstream's health and the groups it is in).\n\nSay which upstreams are healthy, which are slow or failing (with numbers), and whether the strategy fits. If a change would help, propose it with plan_update_upstreams (with a reason) and don't apply it.",
         },
     ]
 }
@@ -2100,6 +2265,22 @@ const SIMULATE_KINDS: &[&str] = &[
 
 /// REQ: CLU-013 — plans that need a person's approval: they change what every node serves.
 const APPROVAL_ONLY: &[&str] = &["plan_pin_version", "plan_unpin"];
+
+/// REQ: CLU-013, API-016 (ADR-271) — why a plan is for agents only where a person approves each
+/// plan (`[agents] require_approval`), when it is: a pin, always, and the removal of the upstream
+/// group `default`, which queries that match no route use. The one place that decides it, per
+/// call.
+fn approval_reason(tool: &str, args: &Value) -> Option<&'static str> {
+    if APPROVAL_ONLY.contains(&tool) {
+        return Some(
+            "pins change what every node serves, so agents may plan them only when an operator approves each plan ([agents] require_approval = true); ask an operator to pin or unpin on the Cluster page",
+        );
+    }
+    (tool == "plan_remove_upstream_group" && s(args, "name").as_deref() == Some("default"))
+        .then_some(
+            "queries that match no route use the upstream group `default`, so agents may plan its removal only when an operator approves each plan ([agents] require_approval = true)",
+        )
+}
 
 /// A plan tool's schema with the `simulate` parameter.
 fn with_simulate(mut schema: Value) -> Value {
@@ -2502,13 +2683,12 @@ impl Mcp {
             return tool_error(format!("{}: {e}", tool.name));
         }
         let why = [("x-telltale-reason", reason.clone())];
-        // REQ: CLU-013 — like cluster promotion, pins are for agents only where a person
-        // approves each plan (spec/13).
-        if APPROVAL_ONLY.contains(&tool.name) && !self.auth.agents().require_approval() {
-            return tool_error(format!(
-                "{}: pins change what every node serves, so agents may plan them only when an operator approves each plan ([agents] require_approval = true); ask an operator to pin or unpin on the Cluster page",
-                tool.name
-            ));
+        // REQ: CLU-013, API-016 — like cluster promotion, pins (and the removal of the upstream
+        // group `default`) are for agents only where a person approves each plan (spec/13).
+        if let Some(why) = approval_reason(tool.name, args)
+            && !self.auth.agents().require_approval()
+        {
+            return tool_error(format!("{}: {why}", tool.name));
         }
         if tool.effect == Effect::Immediate {
             let (status, body) = self
@@ -2781,10 +2961,29 @@ impl Mcp {
         for (key, path) in calls {
             let (ok, body) = self.get(&path, auth, client).await;
             if ok {
-                all_failed = false;
+                // REQ: API-016 — the entries are an addition to the answer: whether the call
+                // failed is decided by the other reads, as before.
+                all_failed &= key == ENTRIES_READ;
                 out.insert(key, body);
             } else {
                 out.insert(key, json!({"error": body}));
+            }
+        }
+        // REQ: API-016 (ADR-271) — where each entry comes from: the rows cut to kind, name and
+        // source in place of the read (their `missingNodes` goes with it); a read that failed
+        // stays an error under `entries`, and the section stays.
+        if let Some(raw) = out.remove(ENTRIES_READ) {
+            let section = s(&args, "section").unwrap_or_default();
+            if raw.get("error").is_some() {
+                out.insert("entries".into(), raw);
+            } else {
+                // At most `MAX_ROWS` rows; the answer says when it left rows out, and how many.
+                let (entries, total) = cap_entries(fold_entries(entry_kinds(&section), &raw));
+                out.insert("entries".into(), entries);
+                if let Some(total) = total {
+                    out.insert("entriesTruncated".into(), json!(true));
+                    out.insert("entriesTotal".into(), json!(total));
+                }
             }
         }
         // REQ: FLT-017 — a workload's profile: the workload out of the list.
@@ -3459,6 +3658,301 @@ mod tests {
             t.iter().all(|x| !x.name.contains("refresh")),
             "Refresh now is an operator's button"
         );
+    }
+
+    /// The five remove tools: (tool, its name argument, the REST segment, the scope).
+    const REMOVE: [(&str, &str, &str, &str); 5] = [
+        (
+            "plan_remove_upstream",
+            "name",
+            "upstreams",
+            "config:write:upstreams",
+        ),
+        (
+            "plan_remove_upstream_group",
+            "name",
+            "upstream-groups",
+            "config:write:upstreams",
+        ),
+        ("plan_remove_list", "name", "lists", "config:write:lists"),
+        ("plan_remove_group", "name", "groups", "config:write:groups"),
+        (
+            "plan_remove_forward",
+            "domain",
+            "forwards",
+            "config:write:forwards",
+        ),
+    ];
+
+    fn remove_args(arg: &str, name: &str) -> Value {
+        let mut a = json!({"reason": "r"});
+        a[arg] = json!(name);
+        a
+    }
+
+    // REQ: API-016 (ADR-271) — each remove tool is one DELETE of the REST route of the same
+    // name, with no body and no merge; the name stays in its one path segment, whatever it holds;
+    // the summary names it and no address; a missing name is the caller's mistake.
+    #[test]
+    fn api_016_each_remove_tool_is_one_delete_of_its_own_resource() {
+        let t = write_tools();
+        for (tool, arg, segment, _) in REMOVE {
+            let def = t
+                .iter()
+                .find(|x| x.name == tool)
+                .unwrap_or_else(|| panic!("no tool {tool}"));
+            let w = (def.write)(&remove_args(arg, "kids")).unwrap();
+            assert_eq!(
+                (w.method, w.path.as_str()),
+                ("DELETE", format!("/api/v1/{segment}/kids").as_str()),
+                "{tool}"
+            );
+            assert!(w.body.is_none() && w.merge.is_none(), "{tool}");
+            assert!(
+                w.summary.contains("kids") && !w.summary.contains("://"),
+                "{tool}: {}",
+                w.summary
+            );
+            let odd = (def.write)(&remove_args(arg, "a/../b c")).unwrap();
+            assert_eq!(
+                odd.path,
+                format!("/api/v1/{segment}/a%2F..%2Fb%20c"),
+                "{tool}"
+            );
+            let longer = (def.write)(&remove_args(arg, "kids2")).unwrap();
+            assert_ne!(longer.path, w.path, "{tool}");
+            assert!((def.write)(&json!({"reason": "r"})).is_err(), "{tool}");
+        }
+    }
+
+    // REQ: API-016, AGT-009 (ADR-271) — a remove tool is a plan (nothing changes until apply_plan)
+    // that needs a reason and names its scope; its schema is closed; the catalog entry adds the
+    // `simulate` argument and nothing else. The text says the four things a removal can mean, that
+    // planning the same removal again undoes a hiding (and, for an upstream, that it is not put back
+    // into its groups), and to read `preview.after`; it stays short (every agent carries it). The
+    // forward tool says what a config file's forward does instead.
+    #[test]
+    fn api_016_remove_tools_are_closed_plans_that_say_what_a_removal_means() {
+        let t = write_tools();
+        let cat = catalog();
+        for (tool, arg, _, scope) in REMOVE {
+            let def = t.iter().find(|x| x.name == tool).unwrap();
+            assert!(
+                matches!(def.effect, Effect::Plan) && def.destructive,
+                "{tool}"
+            );
+            let schema = (def.input_schema)();
+            assert_eq!(schema["additionalProperties"], false, "{tool}");
+            assert_eq!(schema["required"], json!([arg, "reason"]), "{tool}");
+            let d = def.description;
+            assert!(
+                d.starts_with("Plans a change (nothing changes until apply_plan)."),
+                "{tool}"
+            );
+            assert!(d.contains(scope), "{tool}: {d}");
+            assert!(d.split_whitespace().count() <= 90, "{tool}: too long: {d}");
+            // An upstream that is brought back is not put back into the groups its removal took
+            // it out of: said by that tool alone (the by-source text is in four tools).
+            assert_eq!(
+                d.contains("not put back into the groups"),
+                tool == "plan_remove_upstream",
+                "{tool}: {d}"
+            );
+            if tool == "plan_remove_forward" {
+                for word in ["config file", "plan_forward_domain", "hidden"] {
+                    assert!(d.contains(word), "{tool}: {word}: {d}");
+                }
+            } else {
+                for word in [
+                    "added",
+                    "override",
+                    "hidden",
+                    "file is not edited",
+                    "undoes it",
+                    "preview.after",
+                    "get_config",
+                ] {
+                    assert!(d.contains(word), "{tool}: {word}: {d}");
+                }
+            }
+            let entry = cat
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["name"] == tool)
+                .unwrap();
+            let mut props: Vec<&str> = entry["inputSchema"]["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            props.sort_unstable();
+            assert_eq!(props, [arg, "reason", "simulate"], "{tool}");
+        }
+        let find = |n: &str| t.iter().find(|x| x.name == n).unwrap().description;
+        assert!(
+            find("plan_remove_upstream").contains("override of each"),
+            "an upstream's removal also changes the groups that list it"
+        );
+        // A client group is named by devices, schedules, routes, Kubernetes rules and drills: the
+        // text does not list them, the refusal says where.
+        assert!(
+            find("plan_remove_group").contains("while the configuration still names it")
+                && !find("plan_remove_group").contains("device or schedule"),
+            "{}",
+            find("plan_remove_group")
+        );
+        assert!(
+            find("plan_remove_upstream_group").contains("`default`")
+                && find("plan_remove_upstream_group").contains("require_approval"),
+            "{}",
+            find("plan_remove_upstream_group")
+        );
+        // The text gives the reason as the configuration's own rule and says how to allow it.
+        assert!(
+            find("plan_remove_upstream_group").contains(DEFAULT_GATE_REASON)
+                && find("plan_remove_upstream_group").contains("an operator approves each plan"),
+            "{}",
+            find("plan_remove_upstream_group")
+        );
+    }
+
+    /// Why the upstream group `default` is gated, as the configuration's documentation says it of
+    /// the group: the one reason, in the words the tool's description and its error share.
+    const DEFAULT_GATE_REASON: &str = "use the upstream group `default`";
+
+    // REQ: API-016, CLU-013 (ADR-271) — the upstream group `default` is the one name a tool plans
+    // only where a person approves each plan; the pins stay as they were; no other tool or name is
+    // gated.
+    #[test]
+    fn api_016_one_name_of_one_tool_is_for_approved_plans_only() {
+        let gated = |tool: &str, a: &Value| approval_reason(tool, a).is_some();
+        assert!(gated(
+            "plan_remove_upstream_group",
+            &json!({"name": "default"})
+        ));
+        assert!(gated(
+            "plan_remove_upstream_group",
+            &json!({"name": "  default "})
+        ));
+        for (tool, a) in [
+            ("plan_remove_upstream_group", json!({"name": "edge"})),
+            ("plan_remove_upstream_group", json!({"name": "default2"})),
+            ("plan_remove_upstream_group", json!({"name": "Default"})),
+            ("plan_remove_upstream_group", json!({})),
+            ("plan_remove_group", json!({"name": "default"})),
+            ("plan_remove_upstream", json!({"name": "default"})),
+            ("plan_update_upstreams", json!({"name": "default"})),
+        ] {
+            assert!(!gated(tool, &a), "{tool} {a}");
+        }
+        // The error an agent reads: the reason as the configuration says it, and how to allow it.
+        assert_eq!(
+            approval_reason("plan_remove_upstream_group", &json!({"name": "default"})),
+            Some(
+                "queries that match no route use the upstream group `default`, so agents may plan its removal only when an operator approves each plan ([agents] require_approval = true)"
+            )
+        );
+        assert!(gated("plan_pin_version", &json!({})));
+        assert!(gated("plan_unpin", &json!({})));
+        assert!(
+            approval_reason("plan_unpin", &json!({}))
+                .is_some_and(|w| w.contains("pins change what every node serves")),
+            "the pins' own text"
+        );
+    }
+
+    // REQ: API-016 (ADR-271) — the rows of `get_config`'s `entries` are cut to kind, name and
+    // source (no definition, no credential), hold only the section's kinds, come in the kinds'
+    // order and each kind in the node's own order; a row without a name is dropped.
+    #[test]
+    fn api_016_the_entries_of_get_config_are_slim_and_in_a_fixed_order() {
+        let raw = json!({"items": [
+            {"kind": "upstream_group", "name": "zz", "source": "file", "definition": {"members": ["a"]}},
+            {"kind": "router", "name": "r1", "source": "file", "definition": {}},
+            {"kind": "upstream", "name": "b", "source": "added", "definition": {"url": "https://u:SECRET@x"}, "credentials": {"k": "saved"}},
+            {"kind": "upstream", "name": "a", "source": "hidden", "definition": null},
+            {"kind": "upstream", "source": "file"},
+            {"kind": "upstream_group", "name": "aa", "source": "override", "definition": {}},
+        ], "missingNodes": []});
+        let slim = |kind: &str, name: &str, source: &str| json!({"kind": kind, "name": name, "source": source});
+        assert_eq!(
+            fold_entries(entry_kinds("upstreams"), &raw),
+            json!([
+                slim("upstream", "b", "added"),
+                slim("upstream", "a", "hidden"),
+                slim("upstream_group", "zz", "file"),
+                slim("upstream_group", "aa", "override"),
+            ])
+        );
+        assert_eq!(fold_entries(entry_kinds("groups"), &raw), json!([]));
+        assert_eq!(fold_entries(entry_kinds("lists"), &json!({})), json!([]));
+        for section in ["clients", "records", "zones", "forwards", "users"] {
+            assert!(entry_kinds(section).is_empty(), "{section}");
+            assert_eq!(entries_path(section), None, "{section}");
+        }
+        assert_eq!(
+            entries_path("lists").as_deref(),
+            Some("/api/v1/config/entries?kind=list")
+        );
+        assert_eq!(
+            entries_path("upstreams").as_deref(),
+            Some("/api/v1/config/entries"),
+            "two kinds are one read"
+        );
+    }
+
+    // REQ: API-016 (ADR-271) — `get_config` also reads the entries of the sections that have them,
+    // with one call (one way to fail); the other sections read what they did.
+    #[test]
+    fn api_016_get_config_asks_for_the_entries_of_its_section() {
+        let t = tools();
+        let tool = t.iter().find(|x| x.name == "get_config").unwrap();
+        for (section, entries) in [
+            ("groups", true),
+            ("lists", true),
+            ("upstreams", true),
+            ("clients", false),
+            ("records", false),
+            ("zones", false),
+            ("forwards", false),
+        ] {
+            let q = (tool.calls)(&json!({ "section": section })).unwrap();
+            let asked: Vec<&str> = q
+                .iter()
+                .filter(|(_, p)| p.starts_with("/api/v1/config/entries"))
+                .map(|(_, p)| p.as_str())
+                .collect();
+            assert_eq!(asked.len(), usize::from(entries), "{section}: {q:?}");
+            assert_eq!(q[0].1, format!("/api/v1/{section}"), "{section}");
+            assert!(q.iter().any(|(k, _)| k == "system"), "{section}");
+        }
+        assert!((tool.calls)(&json!({"section": "users"})).is_err());
+        assert!(
+            tool.description.contains("entries")
+                && tool.description.contains("hidden")
+                && tool.description.contains("answering node")
+                && tool.description.contains("entriesTruncated"),
+            "{}",
+            tool.description
+        );
+    }
+
+    // REQ: API-016 (ADR-271) — the prompt that sent an agent to `get_config section upstreams` for
+    // strategies points at the resource that has them; the other prompt, which was right, is as it
+    // was.
+    #[test]
+    fn api_016_the_upstream_review_prompt_reads_strategies_where_they_are() {
+        let p = prompts();
+        let text = |n: &str| p.iter().find(|x| x.name == n).unwrap().text;
+        let review = text("upstream_health_review");
+        assert!(
+            review.contains("telltale://config")
+                && !review.contains("the groups and their strategies"),
+            "{review}"
+        );
+        assert!(text("tune_blocklists").contains("get_config section lists and groups"));
     }
 }
 

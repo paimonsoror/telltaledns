@@ -32,6 +32,8 @@ struct Fake {
             std::sync::mpsc::Receiver<()>,
         )>,
     >,
+    /// REQ: API-016 — the read of the lists fails (the handler panics, the route answers an error).
+    lists_down: std::sync::atomic::AtomicBool,
 }
 
 /// The one finding the fake reports.
@@ -329,6 +331,10 @@ impl Backend for Fake {
         })
     }
     fn lists(&self) -> Vec<ListInfo> {
+        assert!(
+            !self.lists_down.load(std::sync::atomic::Ordering::SeqCst),
+            "a test read of the lists that fails"
+        );
         // This node's own hits: 1 (the cluster's, from `list_hits`, are what the API shows).
         let list = |name: &str| ListInfo {
             name: name.into(),
@@ -7044,4 +7050,792 @@ async fn api_014_import_caps_and_checks_the_body() {
     let (s, _, v) = send(&app, req).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     assert_eq!(import_calls(&fake), Vec::<String>::new());
+}
+
+// ---- API-016 (ADR-271): the remove tools, and where each entry comes from in `get_config`.
+
+/// One managed write a [`RemoveBackend`] was asked for.
+#[derive(Debug, Clone, PartialEq)]
+struct SeenWrite {
+    kind: ManagedKind,
+    name: String,
+    body: Option<serde_json::Value>,
+    dry_run: bool,
+    expect: Option<u64>,
+}
+
+/// A backend that records every managed write and answers a DELETE the way the real one does
+/// (before: the entry, after: nothing, version 5), refuses a dry run when told to, answers an
+/// apply with 412 when told the configuration changed, and holds the entries `config/entries`
+/// returns (in the order given: a node's own order).
+struct RemoveBackend {
+    inner: Fake,
+    writes: Mutex<Vec<SeenWrite>>,
+    refuse: Mutex<Option<(crate::problem::Code, String)>>,
+    stale: std::sync::atomic::AtomicBool,
+    entries: Mutex<Vec<ConfigEntry>>,
+    entries_fail: std::sync::atomic::AtomicBool,
+    /// The `kind` of each read of the entries, in order (`None`: every kind).
+    asked: Mutex<Vec<Option<String>>>,
+    /// The `simulate` options of each managed write, in order.
+    simulated: Mutex<Vec<Option<crate::SimulateOpts>>>,
+}
+
+impl RemoveBackend {
+    fn new() -> Self {
+        Self {
+            inner: Fake::default(),
+            writes: Mutex::new(Vec::new()),
+            refuse: Mutex::new(None),
+            stale: std::sync::atomic::AtomicBool::new(false),
+            entries: Mutex::new(Vec::new()),
+            entries_fail: std::sync::atomic::AtomicBool::new(false),
+            asked: Mutex::new(Vec::new()),
+            simulated: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn writes(&self) -> Vec<SeenWrite> {
+        self.writes.lock().unwrap().clone()
+    }
+
+    fn refusing(&self, code: crate::problem::Code, detail: &str) {
+        *self.refuse.lock().unwrap() = Some((code, detail.to_owned()));
+    }
+}
+
+impl Backend for RemoveBackend {
+    fake_reads!();
+    fn config_entries(&self, kind: Option<&str>) -> Vec<ConfigEntry> {
+        self.asked.lock().unwrap().push(kind.map(str::to_owned));
+        assert!(
+            !self.entries_fail.load(std::sync::atomic::Ordering::SeqCst),
+            "a test read of the entries that fails"
+        );
+        self.entries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| kind.is_none_or(|k| k == e.kind))
+            .cloned()
+            .collect()
+    }
+    fn config_version(&self) -> u64 {
+        5
+    }
+    fn write_managed(
+        &self,
+        w: ManagedWrite,
+    ) -> BoxFuture<Result<crate::model::ConfigChange, Problem>> {
+        self.writes.lock().unwrap().push(SeenWrite {
+            kind: w.kind,
+            name: w.name.clone(),
+            body: w.body.clone(),
+            dry_run: w.dry_run,
+            expect: w.expect,
+        });
+        self.simulated.lock().unwrap().push(w.simulate.clone());
+        let refusal = self
+            .refuse
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|_| w.dry_run)
+            .map(|(code, detail)| Problem::new(code, detail));
+        let stale = !w.dry_run && self.stale.load(std::sync::atomic::Ordering::SeqCst);
+        let applied = !w.dry_run;
+        let name = w.name;
+        Box::pin(async move {
+            if let Some(p) = refusal {
+                return Err(p);
+            }
+            if stale {
+                return Err(Problem::new(
+                    crate::problem::Code::VersionConflict,
+                    "the configuration changed since the plan",
+                ));
+            }
+            Ok(serde_json::from_value(serde_json::json!({
+                "applied": applied, "configVersion": 5,
+                "before": {"name": name}, "after": null,
+                "impact": "What was stored through the API or UI under this name is removed.",
+                "warnings": []
+            }))
+            .unwrap())
+        })
+    }
+}
+
+/// The five remove tools: (tool, its name argument, the scope it needs, the write it is).
+const REMOVE_TOOLS: [(&str, &str, &str, ManagedKind); 5] = [
+    (
+        "plan_remove_upstream",
+        "name",
+        "config:write:upstreams",
+        ManagedKind::Upstream,
+    ),
+    (
+        "plan_remove_upstream_group",
+        "name",
+        "config:write:upstreams",
+        ManagedKind::UpstreamGroup,
+    ),
+    (
+        "plan_remove_list",
+        "name",
+        "config:write:lists",
+        ManagedKind::List,
+    ),
+    (
+        "plan_remove_group",
+        "name",
+        "config:write:groups",
+        ManagedKind::Group,
+    ),
+    (
+        "plan_remove_forward",
+        "domain",
+        "config:write:forwards",
+        ManagedKind::Forward,
+    ),
+];
+
+/// The arguments of a remove tool for `name`.
+fn remove_args(arg: &str, name: &str) -> serde_json::Value {
+    let mut a = serde_json::json!({ "reason": "an API-016 test" });
+    a[arg] = serde_json::json!(name);
+    a
+}
+
+/// The plans `list_plans` shows `bearer`.
+async fn plans_of(app: &TestApp, bearer: &str) -> Vec<serde_json::Value> {
+    let v = mcp_call(app, bearer, "list_plans", serde_json::json!({})).await;
+    v["result"]["structuredContent"]["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// REQ: API-016, AGT-007 (ADR-271) — a remove plan is made with the dry run of the REST DELETE and
+/// applied with the version it was made at, with the agent's own scope and nothing else: the agent
+/// that may change lists plans a list's removal and not a group's (the answer names the scope, and
+/// the backend is not asked); applying twice writes once; the applied change is audited with the
+/// reason.
+#[tokio::test]
+async fn api_016_a_remove_plan_is_made_and_applied_with_the_agents_own_scope() {
+    let backend = Arc::new(RemoveBackend::new());
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let agent = agent_token(&app, "tidy", &["config:write:lists"]).await;
+    let made = mcp_call(&app, &agent, "plan_remove_list", remove_args("name", "ads")).await;
+    assert_eq!(made["result"]["isError"], false, "{made}");
+    let plan = &made["result"]["structuredContent"];
+    assert_eq!(plan["state"], "ready", "{made}");
+    assert!(
+        plan["summary"].as_str().is_some_and(|s| s.contains("ads")),
+        "{made}"
+    );
+    assert_eq!(plan["preview"]["before"]["name"], "ads", "{made}");
+    assert!(plan["preview"]["after"].is_null(), "{made}");
+    let id = plan["planId"].as_str().unwrap().to_owned();
+    assert_eq!(
+        backend.writes(),
+        vec![SeenWrite {
+            kind: ManagedKind::List,
+            name: "ads".into(),
+            body: None,
+            dry_run: true,
+            expect: None,
+        }],
+        "the dry run of a DELETE, nothing else"
+    );
+
+    // Another kind of entry is another scope: refused by the route, the backend not asked.
+    let denied = mcp_call(
+        &app,
+        &agent,
+        "plan_remove_group",
+        remove_args("name", "kids"),
+    )
+    .await;
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
+    assert!(
+        denied.to_string().contains("config:write:groups"),
+        "the answer names the scope: {denied}"
+    );
+    assert_eq!(backend.writes().len(), 1, "{denied}");
+
+    // Applied at the version the plan was made at.
+    let apply = || {
+        mcp_call(
+            &app,
+            &agent,
+            "apply_plan",
+            serde_json::json!({ "planId": id }),
+        )
+    };
+    let v = apply().await;
+    assert_eq!(v["result"]["isError"], false, "{v}");
+    assert_eq!(v["result"]["structuredContent"]["state"], "applied", "{v}");
+    let writes = backend.writes();
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert_eq!(
+        (writes[1].dry_run, writes[1].expect, writes[1].body.as_ref()),
+        (false, Some(5), None),
+        "{writes:?}"
+    );
+    // The same plan applied again writes nothing more.
+    let v = apply().await;
+    assert_eq!(v["result"]["isError"], true, "{v}");
+    assert_eq!(backend.writes().len(), 2, "{v}");
+
+    // The audit log has it, with the reason.
+    let (s, _, v) = get(&app, "/api/v1/audit").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let row = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["action"] == "list.delete")
+        .unwrap_or_else(|| panic!("no list.delete in the audit log: {v}"));
+    assert_eq!(row["target"], "ads", "{row}");
+    assert_eq!(row["reason"], "an API-016 test", "{row}");
+}
+
+/// REQ: API-016, AGT-007 (ADR-271) — what the REST DELETE refuses comes back as no plan, with the
+/// backend's own text: the only member of a group, a group still in use, a forward a config file
+/// defines, a cluster whose configuration comes from Git. Nothing is stored (`list_plans` is
+/// empty), for every one of the five tools.
+#[tokio::test]
+async fn api_016_a_refusal_of_the_backend_comes_back_as_no_plan() {
+    let backend = Arc::new(RemoveBackend::new());
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let scopes: Vec<&str> = REMOVE_TOOLS.iter().map(|t| t.2).collect();
+    let agent = agent_token(&app, "tidy", &scopes).await;
+    let refusals = [
+        (
+            crate::problem::Code::InvalidConfig,
+            "`ucg` is the only upstream in upstream group `lab`",
+        ),
+        (
+            crate::problem::Code::Conflict,
+            "`corp.example` is defined in the config files",
+        ),
+        (
+            crate::problem::Code::GitopsManaged,
+            "this cluster's configuration comes from Git",
+        ),
+    ];
+    for (code, detail) in refusals {
+        backend.refusing(code, detail);
+        for (tool, arg, _, _) in REMOVE_TOOLS {
+            let v = mcp_call(&app, &agent, tool, remove_args(arg, "x")).await;
+            assert_eq!(v["result"]["isError"], true, "{tool}: {v}");
+            let said = &v["result"]["structuredContent"];
+            assert_eq!(said["planned"], false, "{tool}: {v}");
+            assert!(
+                said["error"]["detail"]
+                    .as_str()
+                    .is_some_and(|d| d.contains(detail)),
+                "{tool}: the backend's text: {v}"
+            );
+        }
+    }
+    assert!(
+        plans_of(&app, &agent).await.is_empty(),
+        "a refused dry run stores no plan"
+    );
+}
+
+/// REQ: API-016, AGT-004 (ADR-271) — a token restricted to a group runs none of the five tools:
+/// the route refuses it (these routes are not for a group's token), and the backend is not asked.
+#[tokio::test]
+async fn api_016_a_group_restricted_token_runs_no_remove_tool() {
+    let backend = Arc::new(RemoveBackend::new());
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let scopes: Vec<&str> = REMOVE_TOOLS.iter().map(|t| t.2).collect();
+    let body = serde_json::json!({"name": "kids-helper", "kind": "agent", "group": "kids",
+        "scopes": scopes});
+    let (s, _, v) = send(&app, app.signed_in("POST", "/api/v1/tokens", body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let restricted = v["token"].as_str().unwrap().to_owned();
+    for (tool, arg, _, _) in REMOVE_TOOLS {
+        let v = mcp_call(&app, &restricted, tool, remove_args(arg, "x")).await;
+        assert_eq!(v["result"]["isError"], true, "{tool}: {v}");
+        assert!(
+            v.to_string().contains("restricted"),
+            "{tool}: the refusal says why: {v}"
+        );
+    }
+    assert!(backend.writes().is_empty(), "{:?}", backend.writes());
+}
+
+/// REQ: API-016, AGT-007 (ADR-271) — with `[agents] require_approval` a remove plan waits for an
+/// operator: it is `pending`, applying it is refused and writes nothing, and once an operator
+/// approves it, it is applied.
+#[tokio::test]
+async fn api_016_require_approval_makes_a_remove_plan_pending() {
+    let backend = Arc::new(RemoveBackend::new());
+    let app = app_over(Arc::clone(&backend) as Shared);
+    app.auth.agents().set_require_approval(true);
+    let agent = agent_token(&app, "tidy", &["config:write:groups"]).await;
+    let made = mcp_call(
+        &app,
+        &agent,
+        "plan_remove_group",
+        remove_args("name", "kids"),
+    )
+    .await;
+    assert_eq!(made["result"]["isError"], false, "{made}");
+    assert_eq!(made["result"]["structuredContent"]["state"], "pending");
+    let id = made["result"]["structuredContent"]["planId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let apply = || {
+        mcp_call(
+            &app,
+            &agent,
+            "apply_plan",
+            serde_json::json!({ "planId": id }),
+        )
+    };
+    let v = apply().await;
+    assert_eq!(v["result"]["isError"], true, "{v}");
+    assert_eq!(backend.writes().len(), 1, "only the dry run: {v}");
+    let req = Request::post(format!("/api/v1/plans/{id}/approve"))
+        .header("authorization", format!("Bearer {}", app.bearer))
+        .header("x-telltale-reason", "looked at the preview")
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let (s, _, v) = send(&app, req).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let v = apply().await;
+    assert_eq!(v["result"]["structuredContent"]["state"], "applied", "{v}");
+    assert_eq!(backend.writes().len(), 2);
+}
+
+/// REQ: API-016, CLU-013 (ADR-271) — an agent plans the removal of the upstream group `default`
+/// only where a person approves each plan: without `require_approval` the tool says so and stores
+/// no plan (the backend is not asked, not even a dry run); with it the plan is `pending`. The gate
+/// is for that one name of that one tool: another group, another kind of entry named `default`
+/// and a name that only looks like it are planned as any removal is, and the name with spaces
+/// around it is the same name.
+#[tokio::test]
+async fn api_016_the_default_upstream_group_needs_an_approved_plan() {
+    let backend = Arc::new(RemoveBackend::new());
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let agent = agent_token(
+        &app,
+        "tidy",
+        &["config:write:upstreams", "config:write:groups"],
+    )
+    .await;
+    for name in ["default", "  default  "] {
+        let v = mcp_call(
+            &app,
+            &agent,
+            "plan_remove_upstream_group",
+            remove_args("name", name),
+        )
+        .await;
+        assert_eq!(v["result"]["isError"], true, "{name:?}: {v}");
+        let said = v["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        assert_eq!(
+            said,
+            "plan_remove_upstream_group: queries that match no route use the upstream group `default`, so agents may plan its removal only when an operator approves each plan ([agents] require_approval = true)",
+            "{name:?}: the reason and how to allow it, nothing more: {v}"
+        );
+    }
+    assert!(backend.writes().is_empty(), "{:?}", backend.writes());
+    assert!(
+        plans_of(&app, &agent).await.is_empty(),
+        "the gate stored a plan"
+    );
+
+    // Any other name, and the client group called `default`, are planned as usual.
+    for (tool, name) in [
+        ("plan_remove_upstream_group", "edge"),
+        ("plan_remove_upstream_group", "default2"),
+        ("plan_remove_group", "default"),
+    ] {
+        let v = mcp_call(&app, &agent, tool, remove_args("name", name)).await;
+        assert_eq!(v["result"]["isError"], false, "{tool} {name}: {v}");
+        assert_eq!(v["result"]["structuredContent"]["state"], "ready", "{v}");
+    }
+    assert_eq!(backend.writes().len(), 3);
+
+    // With approval on, the plan is made, and waits for a person.
+    app.auth.agents().set_require_approval(true);
+    let v = mcp_call(
+        &app,
+        &agent,
+        "plan_remove_upstream_group",
+        remove_args("name", "default"),
+    )
+    .await;
+    assert_eq!(v["result"]["isError"], false, "{v}");
+    assert_eq!(v["result"]["structuredContent"]["state"], "pending", "{v}");
+    assert_eq!(backend.writes().len(), 4);
+}
+
+/// REQ: API-016, AGT-007 (ADR-271) — a remove plan made before the configuration changed is
+/// refused at apply (412), the plan is `stale` and the answer says to make it again.
+#[tokio::test]
+async fn api_016_a_remove_plan_goes_stale_when_the_configuration_changed() {
+    let backend = Arc::new(RemoveBackend::new());
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let agent = agent_token(&app, "tidy", &["config:write:upstreams"]).await;
+    let made = mcp_call(
+        &app,
+        &agent,
+        "plan_remove_upstream",
+        remove_args("name", "ucg"),
+    )
+    .await;
+    assert_eq!(made["result"]["isError"], false, "{made}");
+    let id = made["result"]["structuredContent"]["planId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    backend
+        .stale
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let v = mcp_call(
+        &app,
+        &agent,
+        "apply_plan",
+        serde_json::json!({ "planId": id }),
+    )
+    .await;
+    assert_eq!(v["result"]["isError"], true, "{v}");
+    let said = &v["result"]["structuredContent"];
+    assert_eq!(said["state"], "stale", "{v}");
+    assert!(
+        said["hint"].as_str().is_some_and(|h| h.contains("again")),
+        "{v}"
+    );
+}
+
+/// An entry as `config/entries` returns it.
+fn entry(kind: &str, name: &str, source: &str) -> ConfigEntry {
+    ConfigEntry {
+        kind: kind.into(),
+        name: name.into(),
+        source: source.into(),
+        definition: (source != "hidden")
+            .then(|| serde_json::json!({"name": name, "members": ["secret-member"]})),
+        credentials: None,
+    }
+}
+
+/// REQ: API-016, API-002 (ADR-271) — `get_config` for groups, lists and upstreams also says where
+/// each entry comes from: `entries`, one `{kind, name, source}` per entry (no definition), kinds
+/// in a fixed order (the upstreams of an `upstreams` read before its upstream groups) and each
+/// kind in the node's own order; an entry the files define and a hidden one are there with their
+/// source, a hidden one though the section's own list lacks it; the section's own result is as it
+/// was (`lists.items[].source` is still where the list comes from). Sections without entries have
+/// none. A token with `config:read` alone reads it.
+#[tokio::test]
+async fn api_016_get_config_says_where_each_entry_comes_from() {
+    let backend = Arc::new(RemoveBackend::new());
+    *backend.entries.lock().unwrap() = vec![
+        entry("upstream_group", "zeta", "file"),
+        entry("list", "quiet", "hidden"),
+        entry("upstream", "ucg", "added"),
+        entry("group", "kids", "override"),
+        entry("router", "udm", "file"),
+        entry("upstream", "dns9", "file"),
+        entry("list", "ads", "file"),
+        entry("upstream_group", "alpha", "hidden"),
+    ];
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let reader = agent_token(&app, "reader", &["config:read"]).await;
+    let slim = |kind: &str, name: &str, source: &str| serde_json::json!({"kind": kind, "name": name, "source": source});
+    let read = |section: &str| {
+        mcp_call(
+            &app,
+            &reader,
+            "get_config",
+            serde_json::json!({ "section": section }),
+        )
+    };
+    let v = read("upstreams").await;
+    assert_eq!(v["result"]["isError"], false, "{v}");
+    let got = &v["result"]["structuredContent"];
+    assert_eq!(
+        got["entries"],
+        serde_json::json!([
+            slim("upstream", "ucg", "added"),
+            slim("upstream", "dns9", "file"),
+            slim("upstream_group", "zeta", "file"),
+            slim("upstream_group", "alpha", "hidden"),
+        ]),
+        "{v}"
+    );
+    assert!(
+        !v.to_string().contains("secret-member"),
+        "no definition: {v}"
+    );
+    assert!(got["upstreams"]["items"].is_array(), "{v}");
+    assert!(got["system"].is_object(), "{v}");
+    assert_eq!(got["missingNodes"], serde_json::json!([]), "{v}");
+
+    let v = read("lists").await;
+    let got = &v["result"]["structuredContent"];
+    assert_eq!(
+        got["entries"],
+        serde_json::json!([slim("list", "quiet", "hidden"), slim("list", "ads", "file")]),
+        "{v}"
+    );
+    assert_eq!(
+        got["lists"]["items"][0]["source"], "inline",
+        "the list's own source is what it was: {v}"
+    );
+    let v = read("groups").await;
+    assert_eq!(
+        v["result"]["structuredContent"]["entries"],
+        serde_json::json!([slim("group", "kids", "override")]),
+        "{v}"
+    );
+    for section in ["clients", "records", "zones", "forwards"] {
+        let v = read(section).await;
+        assert!(
+            v["result"]["structuredContent"].get("entries").is_none(),
+            "{section}: {v}"
+        );
+    }
+    // What the backend was asked: one read for each section that has entries, filtered to its
+    // one kind (lists, groups) or taking every row for two kinds (upstreams); none for the rest.
+    assert_eq!(
+        *backend.asked.lock().unwrap(),
+        [None, Some("list".to_owned()), Some("group".to_owned())],
+        "the reads of the entries, in the order the sections were read"
+    );
+
+    // A token without `config:read` reads neither the section nor the entries.
+    let blind = agent_token(&app, "blind", &["analytics:read"]).await;
+    let v = mcp_call(
+        &app,
+        &blind,
+        "get_config",
+        serde_json::json!({"section": "lists"}),
+    )
+    .await;
+    let got = &v["result"]["structuredContent"];
+    assert!(got["lists"]["error"].is_object(), "{v}");
+    assert!(got["entries"]["error"].is_object(), "{v}");
+}
+
+/// REQ: API-016, API-002, FLT-004 (ADR-271, ADR-261) — no credential of an upstream, a list or a
+/// group reaches `get_config` through `entries`, whatever the definitions hold, and a row has no
+/// other key than its kind, name and source.
+#[tokio::test]
+async fn api_016_get_config_entries_show_no_credentials() {
+    let app = app_over(Arc::new(CredBackend {
+        inner: Fake::default(),
+    }));
+    let reader = agent_token(&app, "reader", &["config:read"]).await;
+    for section in ["upstreams", "lists", "groups"] {
+        let v = mcp_call(
+            &app,
+            &reader,
+            "get_config",
+            serde_json::json!({ "section": section }),
+        )
+        .await;
+        assert_eq!(v["result"]["isError"], false, "{section}: {v}");
+        assert_no_secret(section, &v.to_string());
+        let rows = v["result"]["structuredContent"]["entries"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{section}: no entries: {v}"));
+        assert!(!rows.is_empty(), "{section}: {v}");
+        for row in rows {
+            let mut keys: Vec<&str> = row
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(keys, ["kind", "name", "source"], "{section}: {row}");
+        }
+    }
+}
+
+/// REQ: API-016, CLU-004 (ADR-271) — when the read of the entries fails, `get_config` keeps its
+/// section and says so under `entries`; it is not an error of the call, and `missingNodes` is
+/// there as before.
+#[tokio::test]
+async fn api_016_get_config_keeps_the_section_when_the_entries_call_fails() {
+    let backend = Arc::new(RemoveBackend::new());
+    backend
+        .entries_fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let reader = agent_token(&app, "reader", &["config:read"]).await;
+    for section in ["lists", "upstreams"] {
+        let v = mcp_call(
+            &app,
+            &reader,
+            "get_config",
+            serde_json::json!({ "section": section }),
+        )
+        .await;
+        let got = &v["result"]["structuredContent"];
+        assert_eq!(v["result"]["isError"], false, "{section}: {v}");
+        assert!(got[section]["items"].is_array(), "{section}: {v}");
+        assert!(got["entries"]["error"].is_object(), "{section}: {v}");
+        assert_eq!(got["missingNodes"], serde_json::json!([]), "{section}: {v}");
+    }
+}
+
+/// REQ: API-016, AGT-009 (ADR-271) — `entries` is bounded like the section's own rows: at most
+/// `MAX_ROWS` rows, kinds in their order, and when rows are left out the answer says how many
+/// there are (`entriesTruncated`, `entriesTotal`). Without the bound a large configuration filled
+/// the 32 KiB an answer holds with `entries` (it is read first), and the section and the system
+/// information fell off the end with no way to page. At the cap exactly nothing is said.
+#[tokio::test]
+async fn api_016_get_config_entries_stop_at_the_row_cap_and_the_section_stays() {
+    let cap = usize::try_from(crate::mcp::MAX_ROWS).unwrap_or(usize::MAX);
+    let brief = |v: &serde_json::Value| v.to_string().chars().take(600).collect::<String>();
+    let backend = Arc::new(RemoveBackend::new());
+    // Far more rows than 32 KiB holds, and a row of a kind the section does not show.
+    let mut rows: Vec<ConfigEntry> = (0..3000)
+        .map(|i| entry("list", &format!("list-{i:04}"), "file"))
+        .collect();
+    rows.push(entry("router", "udm", "file"));
+    *backend.entries.lock().unwrap() = rows;
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let reader = agent_token(&app, "reader", &["config:read", "analytics:read"]).await;
+    let read = |section: &str| {
+        mcp_call(
+            &app,
+            &reader,
+            "get_config",
+            serde_json::json!({ "section": section }),
+        )
+    };
+
+    let v = read("lists").await;
+    assert_eq!(v["result"]["isError"], false, "{}", brief(&v));
+    assert_eq!(
+        v["result"]["content"].as_array().map(Vec::len),
+        Some(1),
+        "the answer was cut: {}",
+        brief(&v)
+    );
+    let got = &v["result"]["structuredContent"];
+    let rows = got["entries"].as_array().unwrap();
+    assert_eq!(rows.len(), cap, "{}", brief(&v));
+    assert_eq!(
+        rows[0],
+        serde_json::json!({"kind": "list", "name": "list-0000", "source": "file"})
+    );
+    assert_eq!(rows[cap - 1]["name"], format!("list-{:04}", cap - 1));
+    assert_eq!(got["entriesTruncated"], true, "{}", brief(&v));
+    assert_eq!(got["entriesTotal"], 3000, "{}", brief(&v));
+    assert!(got["lists"]["items"].is_array(), "{}", brief(&v));
+    assert!(
+        got["system"].is_object() && got["system"].get("error").is_none(),
+        "{}",
+        brief(&v)
+    );
+
+    // Exactly at the cap: all the rows, and nothing said.
+    *backend.entries.lock().unwrap() = (0..cap)
+        .map(|i| entry("list", &format!("list-{i:04}"), "file"))
+        .collect();
+    let v = read("lists").await;
+    let got = &v["result"]["structuredContent"];
+    assert_eq!(got["entries"].as_array().map(Vec::len), Some(cap));
+    assert!(
+        got.get("entriesTruncated").is_none() && got.get("entriesTotal").is_none(),
+        "{}",
+        brief(&v)
+    );
+
+    // Two kinds: the cut falls after the sort, so the upstreams come before the groups.
+    let ups = cap - 50;
+    let mut rows: Vec<ConfigEntry> = (0..100)
+        .map(|i| entry("upstream_group", &format!("grp-{i:03}"), "override"))
+        .collect();
+    rows.extend((0..ups).map(|i| entry("upstream", &format!("up-{i:03}"), "added")));
+    *backend.entries.lock().unwrap() = rows;
+    let v = read("upstreams").await;
+    let got = &v["result"]["structuredContent"];
+    let rows = got["entries"].as_array().unwrap();
+    assert_eq!(rows.len(), cap, "{}", brief(&v));
+    assert!(
+        rows[..ups].iter().all(|r| r["kind"] == "upstream")
+            && rows[ups..].iter().all(|r| r["kind"] == "upstream_group"),
+        "{}",
+        brief(&v)
+    );
+    assert_eq!(got["entriesTotal"], ups + 100, "{}", brief(&v));
+    assert_eq!(got["entriesTruncated"], true, "{}", brief(&v));
+}
+
+/// REQ: API-016, CLU-004 (ADR-271) — whether a `get_config` call failed is decided by its own reads
+/// alone, as before `entries` existed: the entries are an addition, and a read of them that
+/// answered does not turn a call whose section and system information both failed into a success.
+/// With the system information readable (`analytics:read`) the call is no error.
+#[tokio::test]
+async fn api_016_get_config_is_an_error_when_only_its_entries_were_read() {
+    let backend = Arc::new(RemoveBackend::new());
+    *backend.entries.lock().unwrap() = vec![entry("list", "ads", "file")];
+    backend
+        .inner
+        .lists_down
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let args = serde_json::json!({ "section": "lists" });
+
+    // `config:read` alone: the section read fails, the system read is refused, the entries answer.
+    let narrow = agent_token(&app, "narrow", &["config:read"]).await;
+    let v = mcp_call(&app, &narrow, "get_config", args.clone()).await;
+    let got = &v["result"]["structuredContent"];
+    assert!(got["lists"]["error"].is_object(), "{v}");
+    assert!(got["system"]["error"].is_object(), "{v}");
+    assert_eq!(got["entries"].as_array().map(Vec::len), Some(1), "{v}");
+    assert_eq!(
+        v["result"]["isError"], true,
+        "the entries alone are no success: {v}"
+    );
+
+    // With `analytics:read` the system information answers: the call is no error.
+    let wide = agent_token(&app, "wide", &["config:read", "analytics:read"]).await;
+    let v = mcp_call(&app, &wide, "get_config", args).await;
+    let got = &v["result"]["structuredContent"];
+    assert!(got["lists"]["error"].is_object(), "{v}");
+    assert!(got["system"].get("error").is_none(), "{v}");
+    assert_eq!(v["result"]["isError"], false, "{v}");
+}
+
+/// REQ: API-016, OBS-024 (ADR-271) — the remove plan tools pass `simulate` on to the dry run of the
+/// DELETE as the other plan tools do: a window asked for is the window of the dry run (and not
+/// an automatic one), and with none asked the plan asks for the automatic one.
+#[tokio::test]
+async fn api_016_a_remove_plan_passes_simulate_to_the_dry_run() {
+    let backend = Arc::new(RemoveBackend::new());
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let agent = agent_token(&app, "tidy", &["config:write:lists", "querylog:read"]).await;
+    let mut asked = remove_args("name", "ads");
+    asked["simulate"] = serde_json::json!("24h");
+    let v = mcp_call(&app, &agent, "plan_remove_list", asked).await;
+    assert_eq!(v["result"]["isError"], false, "{v}");
+    let v = mcp_call(&app, &agent, "plan_remove_list", remove_args("name", "ads")).await;
+    assert_eq!(v["result"]["isError"], false, "{v}");
+    let seen = backend.simulated.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    let first = seen[0].clone().expect("a window was asked for");
+    assert_eq!(
+        (first.window.as_deref(), first.auto),
+        (Some("24h"), false),
+        "{seen:?}"
+    );
+    let second = seen[1].clone().expect("the automatic one is asked for");
+    assert_eq!((second.window, second.auto), (None, true), "{seen:?}");
 }

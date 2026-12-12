@@ -957,7 +957,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Read-only. One section of the running configuration, as the API shows it (no secrets): groups, lists, devices (clients), upstreams, local names (records), authoritative zones (zones), or forwarded domains (forwards). Also returns system information.",
+    "description": "Read-only. One section of the running configuration, as the API shows it (no secrets): groups, lists, devices (clients), upstreams, local names (records), authoritative zones (zones), or forwarded domains (forwards). Also returns system information. For groups, lists and upstreams it also returns `entries`: {kind, name, source} for each entry (at most 200; entriesTruncated and entriesTotal say when there are more), where source is file, added (made through the API or UI), override (replaces the file's entry) or hidden (a file entry left out, so not in the section's own list). Labels are the answering node's: after a failover they can differ from what a removal does, so read preview.after. They are not the items' own `source` (a list's URL, a forward's file or api). forwards shows plain suffix routes only, not their upstream group.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1912,6 +1912,166 @@
       "type": "object"
     },
     "name": "plan_update_upstreams"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Plans a change (nothing changes until apply_plan). Removes an upstream; every upstream group that lists it changes too (an override of each is stored), and it is refused as a group's only member. By source (get_config entries): added is deleted, override goes back to the file's entry, file is hidden (the file is not edited), hidden is brought back, so the same removal again undoes it. preview.after non-null: the entry stays. A brought-back upstream is not put back into the groups it was taken out of. Needs config:write:upstreams.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "The upstream's name (see get_config entries).",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why (required): goes into the audit log and is shown to whoever approves the plan.",
+          "type": "string"
+        },
+        "simulate": {
+          "description": "Optional: also replay the query log over this window (\"24h\", \"7d\"; at most 7 days) and show in preview.simulation what the change would have done to those queries: newly blocked, newly allowed, changed route, changed answer, by name, device, and group. Plans don't simulate unless you pass it (or an operator turned on plans_by_default). Takes seconds; needs the querylog:read scope.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "name": "plan_remove_upstream"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Plans a change (nothing changes until apply_plan). Removes an upstream group; refused while a client group or a route uses it. By source (get_config entries): added is deleted, override goes back to the file's entry, file is hidden (the file is not edited), hidden is brought back, so the same removal again undoes it. preview.after non-null: the entry stays. Queries that match no route use the upstream group `default`, so its removal is planned only where an operator approves each plan ([agents] require_approval). Needs config:write:upstreams.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "The upstream group's name (see get_config entries).",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why (required): goes into the audit log and is shown to whoever approves the plan.",
+          "type": "string"
+        },
+        "simulate": {
+          "description": "Optional: also replay the query log over this window (\"24h\", \"7d\"; at most 7 days) and show in preview.simulation what the change would have done to those queries: newly blocked, newly allowed, changed route, changed answer, by name, device, and group. Plans don't simulate unless you pass it (or an operator turned on plans_by_default). Takes seconds; needs the querylog:read scope.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "name": "plan_remove_upstream_group"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Plans a change (nothing changes until apply_plan). Removes a filter list; refused while a group's lists names it. By source (get_config entries): added is deleted, override goes back to the file's entry, file is hidden (the file is not edited), hidden is brought back, so the same removal again undoes it. preview.after non-null: the entry stays. Needs config:write:lists.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "The list's name (see get_config entries).",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why (required): goes into the audit log and is shown to whoever approves the plan.",
+          "type": "string"
+        },
+        "simulate": {
+          "description": "Optional: also replay the query log over this window (\"24h\", \"7d\"; at most 7 days) and show in preview.simulation what the change would have done to those queries: newly blocked, newly allowed, changed route, changed answer, by name, device, and group. Plans don't simulate unless you pass it (or an operator turned on plans_by_default). Takes seconds; needs the querylog:read scope.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "name": "plan_remove_list"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Plans a change (nothing changes until apply_plan). Removes a client group; refused while the configuration still names it (the refusal says where). By source (get_config entries): added is deleted, override goes back to the file's entry, file is hidden (the file is not edited), hidden is brought back, so the same removal again undoes it. preview.after non-null: the entry stays. Needs config:write:groups.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "The client group's name (see get_config entries).",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why (required): goes into the audit log and is shown to whoever approves the plan.",
+          "type": "string"
+        },
+        "simulate": {
+          "description": "Optional: also replay the query log over this window (\"24h\", \"7d\"; at most 7 days) and show in preview.simulation what the change would have done to those queries: newly blocked, newly allowed, changed route, changed answer, by name, device, and group. Plans don't simulate unless you pass it (or an operator turned on plans_by_default). Takes seconds; needs the querylog:read scope.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "name": "plan_remove_group"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Plans a change (nothing changes until apply_plan). Stops forwarding a domain made through the API or UI: its names use the normal upstreams again. A forward in this node's config file is refused; one a promoted primary inherited from the cluster is hidden, and removing it again does not bring it back (plan_forward_domain does). Needs config:write:forwards.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "domain": {
+          "description": "The forwarded domain (see get_config forwards).",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why (required): goes into the audit log and is shown to whoever approves the plan.",
+          "type": "string"
+        },
+        "simulate": {
+          "description": "Optional: also replay the query log over this window (\"24h\", \"7d\"; at most 7 days) and show in preview.simulation what the change would have done to those queries: newly blocked, newly allowed, changed route, changed answer, by name, device, and group. Plans don't simulate unless you pass it (or an operator turned on plans_by_default). Takes seconds; needs the querylog:read scope.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "name": "plan_remove_forward"
   },
   {
     "annotations": {
