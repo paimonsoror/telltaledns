@@ -915,24 +915,68 @@
       </p>
     {/if}
   {:else if tab === 'system'}
-    <section class="card">
-      <h2>{t('System')}<HelpButton id="system" /></h2>
-      {#if info}
-        <dl class="sys">
-          <dt>{t('Version')}</dt><dd translate="no">{info.version}</dd>
-          <dt>{t('Node')}</dt><dd translate="no">{info.node} ({info.role})</dd>
-          <dt>{t('Started')}</dt><dd>{t('{since} · up {uptime}', { since: dateTime(Date.parse(info.startedAt) / 1000), uptime: duration(info.uptimeSeconds) })}</dd>
-          <!-- REQ: OBS-002 (T9.13) -->
-          {#if info.starts > 1}
-            <dt>{t('Restarts')}</dt><dd data-testid="restarts">{info.starts - 1}{#if info.uncleanStarts}{t('({n} after a crash or a kill)', { n: info.uncleanStarts })}{/if}</dd>
+    <div class="grid-2 sys-grid">
+      <section class="card">
+        <div class="card-head">
+          <h2>{t('System')}<HelpButton id="system" /></h2>
+        </div>
+        {#if info}
+          <dl class="sys">
+            <dt>{t('Node')}</dt><dd translate="no">{info.node} ({info.role})</dd>
+            <dt>{t('Started')}</dt><dd>{t('{since} · up {uptime}', { since: dateTime(Date.parse(info.startedAt) / 1000), uptime: duration(info.uptimeSeconds) })}</dd>
+            <!-- REQ: OBS-002 (T9.13) -->
+            {#if info.starts > 1}
+              <dt>{t('Restarts')}</dt><dd data-testid="restarts">{info.starts - 1}{#if info.uncleanStarts}{t('({n} after a crash or a kill)', { n: info.uncleanStarts })}{/if}</dd>
+            {/if}
+            <dt>{t('DNS listeners')}</dt><dd class="mono" translate="no">{info.listeners.join(', ')}</dd>
+            <dt>{t('Query log')}</dt><dd>{info.queryLog ? t('on') : t('off')}</dd>
+            <dt>{t('Filter snapshot')}</dt><dd>{info.filterSnapshot != null ? t('{snapshot} · {n} names', { snapshot: info.filterSnapshot, n: num(info.filterNames) }) : t('none yet · {n} names', { n: num(info.filterNames) })}</dd>
+          </dl>
+        {:else}
+          <p class="empty">{t('Loading…')}</p>
+        {/if}
+        <p class="muted small card-foot"><T ctx="settings" msg={'API reference: <openapi/> (OpenAPI 3.1).'} {openapi} /></p>
+      </section>
+      <!-- REQ: OPS-004 (ADR-046) -->
+      <section class="card" data-testid="updates">
+        <div class="card-head">
+          <h2>{t('Version and updates')}<HelpButton id="updates" /></h2>
+          {#if info && can('admin') && info.update.state !== 'off'}
+            <button class="small check-btn" disabled={checking} onclick={checkNow} data-testid="check-updates"
+              >{checking ? t('Checking…') : t('Check now')}</button
+            >
           {/if}
-          <dt>{t('DNS listeners')}</dt><dd class="mono" translate="no">{info.listeners.join(', ')}</dd>
-          <dt>{t('Query log')}</dt><dd>{info.queryLog ? t('on') : t('off')}</dd>
-          <dt>{t('Filter snapshot')}</dt><dd>{info.filterSnapshot != null ? t('{snapshot} · {n} names', { snapshot: info.filterSnapshot, n: num(info.filterNames) }) : t('none yet · {n} names', { n: num(info.filterNames) })}</dd>
-        </dl>
-      {/if}
-      <p class="muted small"><T ctx="settings" msg={'API reference: <openapi/> (OpenAPI 3.1).'} {openapi} /></p>
-    </section>
+        </div>
+        {#if info}
+          <dl class="sys">
+            <dt>{t('This build')}</dt><dd><T ctx="settings" msg={'<strong>{version}</strong> · commit <code>{commit}</code> · {channel} channel'} params={{ version: info.build.version, commit: info.build.commit, channel: info.build.channel }} strong={strongdata} {code} /></dd>
+            <dt>{t('Built')}</dt><dd>{t('{date} · {target} · {install} install', { date: info.build.date, target: info.build.target, install: info.build.install })}</dd>
+            <dt>{t('Status')}</dt>
+            <dd>
+              {#if info.update.state === 'available'}
+                <span class="badge warn">{t('Update available')}</span> <span translate="no">{info.update.latest}{info.update.latestDate ? ` (${info.update.latestDate})` : ''}</span>
+                {#if info.update.notesUrl}<a href={info.update.notesUrl} target="_blank" rel="noreferrer">{t("What's new")}</a>{/if}
+              {:else if info.update.state === 'up_to_date'}
+                <span class="badge ok">{t('Up to date')}</span>
+              {:else if info.update.state === 'newer'}
+                {info.update.latest ? t('Newer than the published {channel} build ({version})', { channel: info.build.channel, version: info.update.latest }) : t('Newer than the published {channel} build', { channel: info.build.channel })}
+              {:else if info.update.state === 'off'}
+                <T ctx="settings" msg={'Not checked (<updatescheck/>)'} {updatescheck} />
+              {:else}
+                {info.update.error ? t('Not known yet: {error}', { error: info.update.error }) : t('Not known yet')}
+              {/if}
+              {#if info.update.checkedUnixSeconds}
+                <div class="muted small">{t('Checked {when}', { when: ago(info.update.checkedUnixSeconds) })}</div>
+              {/if}
+              <ErrorNote error={checkError} />
+            </dd>
+          </dl>
+          <p class="small card-foot" translate="no">{info.update.how}</p>
+        {:else}
+          <p class="empty">{t('Loading…')}</p>
+        {/if}
+      </section>
+    </div>
     <!-- REQ: DNS-001 (ADR-236) — node-local DNS listening interfaces (config-as-code + UI). -->
     <ConfigEditor
       kind="listen_interfaces"
@@ -1067,41 +1111,6 @@
       {#if changeList?.missingNodes?.length}<p class="muted small">{t('Not answering: {nodes}.', { nodes: changeList.missingNodes.join(', ') })}</p>{/if}
       <p class="muted small">{t('The last 200 configuration versions, builds, restarts, list refreshes, rollouts, maintenance, pauses, cache flushes, upstreams benched or recovered, and notes, from every node. Each node keeps 90 days.')} {t('Shown {n} at a time by default.', { n: num(CHANGE_SIZES[0]) })}</p>
     </section>
-    {#if info}
-      <!-- REQ: OPS-004 (ADR-046) -->
-      <section class="card" data-testid="updates">
-        <h2>{t('Version and updates')}<HelpButton id="updates" /></h2>
-        <dl class="sys">
-          <dt>{t('This build')}</dt><dd><T ctx="settings" msg={'<strong>{version}</strong> · commit <code>{commit}</code> · {channel} channel'} params={{ version: info.build.version, commit: info.build.commit, channel: info.build.channel }} strong={strongdata} {code} /></dd>
-          <dt>{t('Built')}</dt><dd>{t('{date} · {target} · {install} install', { date: info.build.date, target: info.build.target, install: info.build.install })}</dd>
-          <dt>{t('Status')}</dt>
-          <dd>
-            {#if info.update.state === 'available'}
-              <span class="badge warn">{t('Update available')}</span> <span translate="no">{info.update.latest}{info.update.latestDate ? ` (${info.update.latestDate})` : ''}</span>
-              {#if info.update.notesUrl}<a href={info.update.notesUrl} target="_blank" rel="noreferrer">{t("What's new")}</a>{/if}
-            {:else if info.update.state === 'up_to_date'}
-              {t('Up to date')}
-            {:else if info.update.state === 'newer'}
-              {info.update.latest ? t('Newer than the published {channel} build ({version})', { channel: info.build.channel, version: info.update.latest }) : t('Newer than the published {channel} build', { channel: info.build.channel })}
-            {:else if info.update.state === 'off'}
-              <T ctx="settings" msg={'Not checked (<updatescheck/>)'} {updatescheck} />
-            {:else}
-              {info.update.error ? t('Not known yet: {error}', { error: info.update.error }) : t('Not known yet')}
-            {/if}
-            <div class="muted small">
-              {#if info.update.checkedUnixSeconds}{t('Checked {when}', { when: ago(info.update.checkedUnixSeconds) })}{/if}
-              {#if can('admin') && info.update.state !== 'off'}
-                <button class="link small" disabled={checking} onclick={checkNow} data-testid="check-updates"
-                  >{checking ? t('Checking…') : t('Check now')}</button
-                >
-              {/if}
-            </div>
-            <ErrorNote error={checkError} />
-          </dd>
-        </dl>
-        <p class="small" translate="no">{info.update.how}</p>
-      </section>
-    {/if}
     {#if can('admin')}
       <!-- REQ: OPS-011 (ADR-156) — one redacted file for a bug report. -->
       <SupportPackage />
@@ -1270,17 +1279,31 @@
   .foot {
     margin-top: 10px;
   }
+  .sys-grid .card {
+    display: flex;
+    flex-direction: column;
+  }
+  .sys-grid .card-head {
+    min-height: 40px;
+  }
+  .check-btn {
+    min-height: 28px;
+    padding: 3px 10px;
+  }
+  .card-foot {
+    margin: auto 0 0;
+  }
   .sys {
     display: grid;
     grid-template-columns: max-content 1fr;
     gap: 6px 16px;
-    margin: 0 0 10px;
+    margin: 0 0 12px;
   }
   .sys dt {
     color: var(--muted);
   }
   .sys dd {
     margin: 0;
-    word-break: break-all;
+    overflow-wrap: anywhere;
   }
 </style>
