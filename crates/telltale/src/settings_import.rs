@@ -595,6 +595,18 @@ fn forward_cand(f: &settings_file::ForwardEntry, removed: &Removed) -> Cand {
     }
 }
 
+/// REQ: API-014, FLT-005 (GitHub issue #200) — why an `expires` is refused: what is no RFC 3339
+/// time at all, or what has the form of one and names a day the calendar does not have or a UTC
+/// offset past 23:59.
+fn expires_refusal(why: telltale_config::Rfc3339Error) -> String {
+    match why {
+        telltale_config::Rfc3339Error::Form => {
+            "`expires` is not a time (RFC 3339, like 2030-01-01T00:00:00Z)".to_owned()
+        }
+        _ => format!("`expires` is {why}"),
+    }
+}
+
 fn rule_cand(r: &telltale_config::RuleConfig, now: i64) -> Cand {
     let name = r.id.to_string();
     let expires = r.expires.as_ref().map(ToString::to_string);
@@ -604,12 +616,9 @@ fn rule_cand(r: &telltale_config::RuleConfig, now: i64) -> Cand {
             "a file can't say who made a rule or when (`created`, `created_by`)".to_owned(),
         ))
     } else {
-        match expires.as_deref().map(telltale_config::parse_rfc3339) {
-            Some(None) => Some((
-                Outcome::Refused,
-                "`expires` is not a time (RFC 3339, like 2030-01-01T00:00:00Z)".to_owned(),
-            )),
-            Some(Some(at)) if at <= now => {
+        match expires.as_deref().map(telltale_config::parse_rfc3339_parts) {
+            Some(Err(why)) => Some((Outcome::Refused, expires_refusal(why))),
+            Some(Ok((at, _))) if at <= now => {
                 Some((Outcome::LeftOut, "the rule has expired".to_owned()))
             }
             _ => None,
@@ -639,12 +648,11 @@ fn rule_cand(r: &telltale_config::RuleConfig, now: i64) -> Cand {
 fn mute_cand(m: &telltale_config::AnomalyMuteConfig, now: i64) -> Cand {
     let name = m.name.to_string();
     let expires = m.expires.as_ref().map(ToString::to_string);
-    let pre = match expires.as_deref().map(telltale_config::parse_rfc3339) {
-        Some(None) => Some((
-            Outcome::Refused,
-            "`expires` is not a time (RFC 3339, like 2030-01-01T00:00:00Z)".to_owned(),
-        )),
-        Some(Some(at)) if at <= now => Some((Outcome::LeftOut, "the mute has expired".to_owned())),
+    let pre = match expires.as_deref().map(telltale_config::parse_rfc3339_parts) {
+        Some(Err(why)) => Some((Outcome::Refused, expires_refusal(why))),
+        Some(Ok((at, _))) if at <= now => {
+            Some((Outcome::LeftOut, "the mute has expired".to_owned()))
+        }
         _ => None,
     };
     let mut shape = to_json(m);

@@ -36,7 +36,10 @@ pub use depth::{
 };
 pub use env::{ENV_PREFIX, SITE_VAR, SiteEnv};
 pub use schema::*;
-pub use types::{ByteSize, Cidr, ListenAddr, SafeString, parse_octal_mode, parse_rfc3339};
+pub use types::{
+    ByteSize, Cidr, ListenAddr, Rfc3339Error, SafeString, parse_octal_mode, parse_rfc3339,
+    parse_rfc3339_parts,
+};
 pub use validate::{
     MAX_LISTS, MatchKey, UPSTREAM_SCHEMES, client_id_keyable_name, client_id_keyed, group_site,
     is_loopback_interface_name, probe_target, rule_device_known, valid_interface_name,
@@ -76,6 +79,7 @@ pub struct Loaded {
 pub struct Loader {
     layers: Vec<(String, Result<String, String>)>,
     env: Vec<(String, String)>,
+    stored: bool,
 }
 
 impl Loader {
@@ -123,6 +127,19 @@ impl Loader {
         self
     }
 
+    /// REQ: FLT-005, OBS-038, CLU-003 (GitHub issue #200) — the layers are configuration that was
+    /// accepted and stored earlier (the Git source's commit in use, read back from disk at every
+    /// reload), not what a person is writing now: an `expires` that is not a time that exists is
+    /// then a warning and the rule or mute counts as ended, as in any merged configuration
+    /// ([`validate_config`]), not an error that sets the whole stored text aside. A text that was
+    /// never a time stays an error. What is read when it is written (a file at start-up, a commit
+    /// when it is fetched) is not `stored`.
+    #[must_use]
+    pub fn stored(mut self) -> Self {
+        self.stored = true;
+        self
+    }
+
     /// Merges, applies env overrides, deserializes, and validates. Returns every error found.
     pub fn load(self) -> Result<Loaded, Vec<ConfigError>> {
         let mut errors = Vec::new();
@@ -151,7 +168,7 @@ impl Loader {
 
         let config: Config = deserialize_table(root).map_err(|e| vec![e])?;
 
-        warnings.extend(validate::validate(&config, &mut errors));
+        warnings.extend(validate::validate(&config, &mut errors, !self.stored));
         if errors.is_empty() {
             Ok(Loaded { config, warnings })
         } else {
@@ -198,7 +215,7 @@ fn merge(base: &mut Table, over: Table) {
 /// ADR-040). Returns the warnings, or every error.
 pub fn validate_config(config: &Config) -> Result<Vec<String>, Vec<ConfigError>> {
     let mut errors = Vec::new();
-    let warnings = validate::validate(config, &mut errors);
+    let warnings = validate::validate(config, &mut errors, false);
     if errors.is_empty() {
         Ok(warnings)
     } else {

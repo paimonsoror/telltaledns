@@ -424,6 +424,25 @@ mod tests {
         Loader::new().toml_str("t", toml).load().unwrap().config
     }
 
+    // REQ: FLT-005, CLU-003 (GitHub issue #200) — a version a primary sent before the calendar was
+    // checked may hold a rule whose `expires` is a day the calendar does not have. The replica still
+    // applies it (a version is not refused for one rule's end time), and says in a warning that the
+    // rule has ended.
+    #[test]
+    fn flt_005_a_cluster_version_with_an_expiry_that_does_not_exist_still_applies() {
+        let primary = load(
+            "[[rule]]\nid = \"r\"\naction = \"block\"\ndomain = \"a.example\"\nexpires = \"2099-01-01T00:00:00Z\"\n",
+        );
+        let mut shared = shared_part(&primary);
+        shared["rule"][0]["expires"] = serde_json::json!("2099-02-31T00:00:00Z");
+        let merged = with_shared(&load(""), &shared).expect("the version applies");
+        let warnings = crate::validate_config(&merged).expect("and validates");
+        assert!(
+            warnings.iter().any(|w| w.contains("rule[0].expires")),
+            "{warnings:?}"
+        );
+    }
+
     // REQ: OBS-038, CLU-003 — an anomaly mute set on the primary reaches a replica with the shared
     // part (the TVs ask both nodes, so every node must mute them), and resolves there against the
     // shared devices; taking it away at the primary takes it away there too.

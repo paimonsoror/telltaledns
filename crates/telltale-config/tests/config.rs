@@ -819,6 +819,127 @@ expires = "tomorrow"
     }
 }
 
+/// REQ: FLT-005, OBS-038 (GitHub issue #200) — a rule's and a mute's `expires` has to be a time
+/// that exists: the day inside its month (Gregorian leap years), a UTC offset up to 23:59. The
+/// config files are refused at load, with the field named and the reason said; a text that is no
+/// time at all is refused as before.
+#[test]
+fn flt_005_an_expires_that_does_not_exist_is_refused_at_load() {
+    let rule = |at: &str| {
+        format!(
+            "[[rule]]\nid = \"r\"\naction = \"block\"\ndomain = \"a.example\"\nexpires = \"{at}\"\n"
+        )
+    };
+    let mute = |at: &str| {
+        format!(
+            "[[anomaly_mute]]\nname = \"m\"\ndevices = [\"10.0.0.7\"]\nkinds = [\"dga\"]\nexpires = \"{at}\"\n"
+        )
+    };
+    for (bad, said) in [
+        ("2099-02-31T00:00:00Z", "exist"),
+        ("2099-02-29T00:00:00Z", "exist"),
+        ("2100-02-29T00:00:00Z", "exist"),
+        ("2099-04-31T12:00:00+01:00", "exist"),
+        ("2099-13-01T00:00:00Z", "exist"),
+        ("2099-10-05T21:30:00+99:99", "offset"),
+        ("2099-10-05T21:30:00-24:00", "offset"),
+        ("2099-10-05T21:30:00+00:60", "offset"),
+        ("2099-10-05T21:30:00+-1:00", "offset"),
+        ("2099-10-05T21:30:00++1:00", "offset"),
+    ] {
+        for (path, toml) in [
+            ("rule[0].expires", rule(bad)),
+            ("anomaly_mute[0].expires", mute(bad)),
+        ] {
+            let errs = load_str(&toml).expect_err(bad);
+            let e = errs
+                .iter()
+                .find(|e| e.path == path)
+                .unwrap_or_else(|| panic!("{bad}: {errs:?}"));
+            assert!(
+                e.message.contains(bad) && e.message.contains(said),
+                "{path}: {}",
+                e.message
+            );
+        }
+    }
+    // What is no time at all is refused as before, and a real leap day loads.
+    let e = load_str(&rule("tomorrow")).unwrap_err();
+    assert!(
+        e.iter()
+            .any(|e| e.path == "rule[0].expires" && e.message.contains("RFC 3339")),
+        "{e:?}"
+    );
+    assert!(load_str(&rule("2096-02-29T00:00:00Z")).is_ok());
+    assert!(load_str(&mute("2096-02-29T00:00:00Z")).is_ok());
+}
+
+/// REQ: FLT-005, OBS-038, CLU-003 (GitHub issue #200) — an `expires` that was read before the
+/// calendar was checked may already be stored (a rule made through the API, a version a cluster
+/// sent). It is not a reason to set the whole stored configuration aside: the merged configuration
+/// still validates, says so in a warning, and the rule or mute counts as ended (never as having no
+/// end). A text that was never a time stays an error.
+#[test]
+fn flt_005_a_stored_expires_that_does_not_exist_closes_the_entry_and_warns() {
+    let mut c = load_str(
+        "[[rule]]\nid = \"r\"\naction = \"block\"\ndomain = \"a.example\"\nexpires = \"2099-01-01T00:00:00Z\"\n\
+         [[anomaly_mute]]\nname = \"m\"\ndevices = [\"10.0.0.7\"]\nkinds = [\"dga\"]\nexpires = \"2099-01-01T00:00:00Z\"\n",
+    )
+    .unwrap()
+    .config;
+    let safe = |s: &str| telltale_config::SafeString::new(s).unwrap();
+    // A day the month does not have, and an offset the reader before the calendar was checked took
+    // for one (`+-1:00`: a sign is what `i64` parses): an API-made rule or mute may hold either.
+    for stored in ["2099-02-31T00:00:00Z", "2099-03-01T00:00:00+-1:00"] {
+        c.rule[0].expires = Some(safe(stored));
+        c.anomaly_mute[0].expires = Some(safe(stored));
+        let warnings = telltale_config::validate_config(&c).expect("it still applies");
+        for field in ["rule[0].expires", "anomaly_mute[0].expires"] {
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.contains(field) && w.contains(stored) && w.contains("ended")),
+                "{stored} {field}: {warnings:?}"
+            );
+        }
+        let resolved = telltale_config::mute::resolve(&c);
+        assert_eq!(resolved.len(), 1, "{stored}: the mute is kept, not dropped");
+        assert_eq!(
+            resolved[0].expires_unix,
+            Some(0),
+            "{stored}: and it has ended"
+        );
+    }
+    // A text that never was a time is an error, as before.
+    c.rule[0].expires = Some(safe("tomorrow"));
+    assert!(telltale_config::validate_config(&c).is_err());
+}
+
+/// REQ: OBS-038 (GitHub issue #200) — a mute that ended before 1970 has ended: its end is not read
+/// as "no end" because it does not fit an unsigned second count.
+#[test]
+fn obs_038_a_mute_that_ended_before_1970_has_ended() {
+    let loaded = load_str(
+        "[[anomaly_mute]]\nname = \"m\"\ndevices = [\"10.0.0.7\"]\nkinds = [\"dga\"]\nexpires = \"1969-12-31T00:00:00Z\"\n",
+    )
+    .unwrap();
+    let resolved = telltale_config::mute::resolve(&loaded.config);
+    assert_eq!(resolved[0].expires_unix, Some(0));
+}
+
+/// REQ: OBS-038 (GitHub issue #200) — a mute with no `expires` has no end: the fix that makes a mute
+/// whose end cannot be read count as ended must not make one that has none count as ended too.
+#[test]
+fn obs_038_a_mute_with_no_expires_is_permanent() {
+    let loaded =
+        load_str("[[anomaly_mute]]\nname = \"m\"\ndevices = [\"10.0.0.7\"]\nkinds = [\"dga\"]\n")
+            .unwrap();
+    assert!(loaded.config.anomaly_mute[0].expires.is_none());
+    let resolved = telltale_config::mute::resolve(&loaded.config);
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].expires_unix, None, "no end is no end");
+}
+
 /// REQ: FLT-005 (GitHub issue #73) — a rule's device is a configured device's name (any case), an
 /// IP, or a CIDR; the refusal says exactly that, in words that tell a named device (`[[client]]`)
 /// from a name a router gives an address.

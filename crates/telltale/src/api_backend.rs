@@ -4420,10 +4420,14 @@ impl Backend for ApiBackend {
             .rule
             .iter()
             .map(|r| {
+                // REQ: FLT-005 (GitHub issue #200) — an `expires` that is not a time that exists
+                // (stored before the calendar was checked) has ended: listed as ended (0) with the
+                // stored text, never as a rule with no end. The sweep below does not delete it (see
+                // `due_for_sweep`): a person removes it.
                 let at = r
                     .expires
                     .as_deref()
-                    .and_then(telltale_config::parse_rfc3339);
+                    .map(|e| telltale_config::parse_rfc3339(e).unwrap_or(0));
                 telltale_api::model::RuleInfo {
                     id: r.id.to_string(),
                     action: if r.action == telltale_config::RuleAction::Allow {
@@ -5613,7 +5617,7 @@ fn unix_now_secs() -> i64 {
 /// expiry has passed, and audit-logs each as `rule.expire`. Only a standalone node or the
 /// primary does this (replicas receive the deletion with the next version, and stop applying
 /// an expired rule on their own anyway). Rules from the config files are left alone: they
-/// simply stop applying.
+/// simply stop applying. So is a rule whose stored end cannot be read (see [`due_for_sweep`]).
 pub(crate) fn spawn_rule_sweep(
     src: Arc<Sources>,
     auth: Arc<telltale_api::auth::Auth>,
@@ -5631,10 +5635,7 @@ pub(crate) fn spawn_rule_sweep(
             if src.cluster.as_ref().is_some_and(|c| !c.is_primary()) {
                 continue;
             }
-            let expired = backend
-                .rules()
-                .into_iter()
-                .filter(|r| r.source == "api" && r.expires_in_seconds == Some(0));
+            let expired = backend.rules().into_iter().filter(due_for_sweep);
             for r in expired {
                 let w = ManagedWrite {
                     kind: ManagedKind::Rule,
@@ -5659,6 +5660,19 @@ pub(crate) fn spawn_rule_sweep(
             }
         }
     });
+}
+
+/// REQ: FLT-005 (T6.12, ADR-067; GitHub issue #200) — whether the sweep deletes this rule: made
+/// through the API, with an end that has PASSED. A rule whose stored `expires` is no time that
+/// exists is listed as ended (`rules()`, 0: it never applies, and the page offers Remove), but its
+/// end has not passed, and nobody knows when it was meant to: the sweep leaves it for a person to
+/// fix or remove, never deletes, silently and for good, a block or allow rule that was in force.
+fn due_for_sweep(r: &telltale_api::model::RuleInfo) -> bool {
+    r.source == "api"
+        && r.expires_in_seconds == Some(0)
+        && r.expires
+            .as_deref()
+            .is_some_and(|e| telltale_config::parse_rfc3339(e).is_some())
 }
 
 /// REQ: FLT-005 (T6.12, ADR-067) — a rule body as stored: validated shape, the expiry as an
@@ -5692,8 +5706,10 @@ fn rule_of(
             return Err(Problem::invalid("give `expires` or `forMinutes`, not both"));
         }
         (Some(e), None) => {
-            let at = telltale_config::parse_rfc3339(e).ok_or_else(|| {
-                Problem::invalid(format!("`expires`: `{e}` isn't an RFC 3339 time"))
+            // REQ: FLT-005 (issue #200) — a time that has to exist: a day the month has, a UTC
+            // offset up to 23:59; the reason is said.
+            let (at, _) = telltale_config::parse_rfc3339_parts(e).map_err(|why| {
+                Problem::invalid(format!("`expires`: `{e}` is {why}"))
                     .hint("For example 2026-10-05T21:30:00Z, or use forMinutes.")
             })?;
             if at <= now {
@@ -6830,6 +6846,25 @@ fn plan_singleton(
     })
 }
 
+/// REQ: OBS-038, FLT-005 (GitHub issue #200) — the end of a mute being written has to be a time
+/// that exists (a day the month has, a UTC offset up to 23:59). The merged configuration only
+/// warns about such an end in an entry stored earlier, and counts the mute as ended; a mute made
+/// now is refused with the reason.
+fn mute_expiry(body: Option<&serde_json::Value>) -> Result<(), Problem> {
+    let Some(e) = body
+        .and_then(|b| b.get("expires"))
+        .and_then(serde_json::Value::as_str)
+    else {
+        return Ok(());
+    };
+    telltale_config::parse_rfc3339_parts(e)
+        .map(|_| ())
+        .map_err(|why| {
+            Problem::invalid(format!("`expires`: `{e}` is {why}"))
+                .hint("For example 2026-12-31T00:00:00Z.")
+        })
+}
+
 /// ADR-069 — one kind's change: returns (the entry before, the body to store).
 fn override_step<T>(
     name: &str,
@@ -7608,13 +7643,16 @@ fn plan_override(
             before_cfg.router.iter().find(|u| u.name() == name),
             &mut entries.routers,
         )?,
-        ManagedKind::AnomalyMute => override_step(
-            &name,
-            w.body.as_ref(),
-            file.anomaly_mute.iter().any(|u| u.name() == name),
-            before_cfg.anomaly_mute.iter().find(|u| u.name() == name),
-            &mut entries.anomaly_mutes,
-        )?,
+        ManagedKind::AnomalyMute => {
+            mute_expiry(w.body.as_ref())?;
+            override_step(
+                &name,
+                w.body.as_ref(),
+                file.anomaly_mute.iter().any(|u| u.name() == name),
+                before_cfg.anomaly_mute.iter().find(|u| u.name() == name),
+                &mut entries.anomaly_mutes,
+            )?
+        }
         ManagedKind::KubernetesMap => {
             kubernetes_map_step(&name, w.body.as_ref(), &file, before_cfg, &mut entries)?
         }
@@ -9630,6 +9668,34 @@ mod rule_edit_tests {
         .unwrap();
         assert_eq!(maker(&taken), Some("bob"));
         assert!(taken.created.is_some());
+    }
+
+    /// REQ: FLT-005 (GitHub issue #200) — a rule's `expires` that names a day the calendar does not
+    /// have, or a UTC offset past 23:59, is refused when the rule is made or edited, with the
+    /// field named and the reason said; a real date in the future is stored as it was written.
+    #[test]
+    fn flt_005_a_rule_expiry_that_does_not_exist_is_refused() {
+        let body = |at: &str| serde_json::json!({ "action": "block", "domain": "game.example.com", "expires": at });
+        for (bad, said) in [
+            ("2099-02-31T00:00:00Z", "exist"),
+            ("2099-02-29T00:00:00Z", "exist"),
+            ("2099-04-31T12:00:00+01:00", "exist"),
+            ("2099-10-05T21:30:00+99:99", "offset"),
+        ] {
+            let p = rule_of(&body(bad), "r-1", "alice", None).unwrap_err();
+            assert!(
+                p.detail.contains("`expires`") && p.detail.contains(bad) && p.detail.contains(said),
+                "{bad}: {}",
+                p.detail
+            );
+        }
+        let ok = rule_of(&body("2096-02-29T00:00:00Z"), "r-1", "alice", None).unwrap();
+        assert_eq!(
+            ok.expires.as_ref().map(telltale_config::SafeString::as_str),
+            Some("2096-02-29T00:00:00Z")
+        );
+        let nonsense = rule_of(&body("tomorrow"), "r-1", "alice", None).unwrap_err();
+        assert!(nonsense.detail.contains("RFC 3339"), "{}", nonsense.detail);
     }
 }
 

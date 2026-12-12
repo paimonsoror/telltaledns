@@ -15,7 +15,8 @@ pub struct ResolvedMute {
     /// Every address or network it covers, sorted.
     pub nets: Vec<Cidr>,
     pub kinds: Vec<AnomalyKind>,
-    /// Unix seconds; `None`: never.
+    /// Unix seconds; `None`: never. `Some(0)` also for an `expires` that is not a time that exists
+    /// (an end that has passed).
     pub expires_unix: Option<u64>,
 }
 
@@ -136,14 +137,6 @@ pub fn problems(cfg: &Config, m: &AnomalyMuteConfig) -> Vec<(&'static str, Strin
             Some(false) => {}
         }
     }
-    if let Some(e) = &m.expires
-        && parse_rfc3339(e).is_none()
-    {
-        out.push((
-            "expires",
-            format!("`{e}` isn't an RFC 3339 time (2026-12-31T00:00:00Z)"),
-        ));
-    }
     if let Some(n) = &m.note
         && (n.chars().count() > 200 || n.chars().any(char::is_control))
     {
@@ -185,11 +178,12 @@ pub fn resolve(cfg: &Config) -> Vec<ResolvedMute> {
                 name: m.name.as_str().to_owned(),
                 nets,
                 kinds,
+                // REQ: OBS-038 (issue #200) — an end that is not a time that exists, or is before
+                // 1970, is an end that has passed: never "no end" (`None`).
                 expires_unix: m
                     .expires
                     .as_ref()
-                    .and_then(|e| parse_rfc3339(e))
-                    .and_then(|s| u64::try_from(s).ok()),
+                    .map(|e| parse_rfc3339(e).map_or(0, |s| u64::try_from(s).unwrap_or(0))),
             }
         })
         .collect()

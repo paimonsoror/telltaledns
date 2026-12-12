@@ -3656,3 +3656,175 @@ async fn api_016_a_list_remove_says_its_blocks_stop_only_when_they_do() {
         c.impact
     );
 }
+
+/// REQ: FLT-005, OBS-038, API-010 (GitHub issue #200) — a rule and a mute stored while an `expires`
+/// that names a day the calendar does not have was accepted are not a reason to set the stored
+/// configuration aside when the calendar is checked: the node still builds on the stored devices,
+/// and the rule is listed as ended (never as a rule with no end, never as a date in the next month;
+/// the expiry sweep leaves it for a person to remove, see
+/// `flt_005_the_expiry_sweep_keeps_a_rule_whose_stored_end_it_cannot_read`); the mute does not
+/// mute. A valid rule beside them is as before.
+#[tokio::test]
+async fn flt_005_stored_expiries_that_do_not_exist_end_the_entry_and_nothing_else() {
+    let n = Node::standalone(config(OWN));
+    n.store(
+        crate::managed::CLIENT,
+        "tv",
+        &device_row("tv", &["192.168.0.77"]),
+    );
+    n.store(
+        crate::managed::RULE,
+        "r-bad",
+        &json!({ "id": "r-bad", "action": "block", "domain": "bad.example.com",
+            "expires": "2099-02-31T00:00:00Z" }),
+    );
+    n.store(
+        crate::managed::RULE,
+        "r-good",
+        &json!({ "id": "r-good", "action": "block", "domain": "good.example.com",
+            "expires": "2099-03-01T00:00:00Z" }),
+    );
+    n.store(
+        crate::managed::ANOMALY_MUTE,
+        "m-bad",
+        &json!({ "name": "m-bad", "devices": ["192.168.0.77"], "kinds": ["dga"],
+            "expires": "2099-02-31T00:00:00Z" }),
+    );
+    assert!(!n.falls_back(), "the stored entries are not set aside");
+    assert!(n.has_device("tv"), "the stored device is in effect");
+    let rules = n.api.rules();
+    let left = |id: &str| {
+        rules
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.expires_in_seconds)
+    };
+    assert_eq!(left("r-bad"), Some(Some(0)), "ended: {rules:?}");
+    assert!(
+        matches!(left("r-good"), Some(Some(s)) if s > 0),
+        "a real date is kept: {rules:?}"
+    );
+    let run = n.running();
+    let clients = telltale_policy::ClientTable::from_config(&run);
+    let table = telltale_policy::QuickRules::from_config(&run, &clients);
+    let ended: Vec<String> = table
+        .expired(1_800_000_000)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(ended, ["r-bad"]);
+    let mutes = telltale_config::mute::resolve(&run);
+    assert_eq!(
+        mutes
+            .iter()
+            .map(|m| (m.name.as_str(), m.expires_unix))
+            .collect::<Vec<_>>(),
+        [("m-bad", Some(0))]
+    );
+}
+
+/// REQ: FLT-005 (GitHub issue #200) — the sweep that deletes quick rules made through the API takes
+/// the rules whose end has PASSED, never one whose stored end it cannot read: that rule is listed as
+/// ended (the operator sees it, and the Remove button), is inactive, and stays in the stored
+/// configuration until a person removes it; a rule with no end is not taken either.
+#[tokio::test]
+async fn flt_005_the_expiry_sweep_keeps_a_rule_whose_stored_end_it_cannot_read() {
+    let n = Node::standalone(config(OWN));
+    for (id, expires) in [
+        ("r-unreadable", Some("2099-02-31T00:00:00Z")),
+        ("r-offset", Some("2099-03-01T00:00:00+99:99")),
+        ("r-passed", Some("2026-01-01T00:00:00Z")),
+        ("r-future", Some("2099-03-01T00:00:00Z")),
+        ("r-open", None),
+    ] {
+        let mut body =
+            json!({ "id": id, "action": "block", "domain": format!("{id}.example.com") });
+        if let Some(at) = expires {
+            body["expires"] = json!(at);
+        }
+        n.store(crate::managed::RULE, id, &body);
+    }
+    assert!(!n.falls_back(), "the stored rules are not set aside");
+    let rules = n.api.rules();
+    let ids = |keep: &dyn Fn(&telltale_api::model::RuleInfo) -> bool| {
+        rules
+            .iter()
+            .filter(|r| keep(r))
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(&super::due_for_sweep),
+        ["r-passed"],
+        "only the rule whose end passed is taken: {rules:?}"
+    );
+    // The two that cannot be read are still listed, as ended, with the text that is stored.
+    assert_eq!(
+        ids(&|r| r.expires_in_seconds == Some(0)),
+        ["r-offset", "r-passed", "r-unreadable"]
+    );
+    let shown = |id: &str| {
+        rules
+            .iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.expires.clone())
+    };
+    assert_eq!(
+        shown("r-unreadable").as_deref(),
+        Some("2099-02-31T00:00:00Z")
+    );
+    assert_eq!(
+        shown("r-offset").as_deref(),
+        Some("2099-03-01T00:00:00+99:99")
+    );
+    let open = rules
+        .iter()
+        .find(|r| r.id == "r-open")
+        .map(|r| r.expires_in_seconds);
+    assert_eq!(open, Some(None), "no end is listed with no end");
+}
+
+/// REQ: OBS-038, FLT-005 (GitHub issue #200) — a mute made now with an `expires` that is not a time
+/// that exists is refused, with the reason and nothing stored (the merged configuration only warns
+/// about one stored earlier); a real date, and no date, are stored as before.
+#[tokio::test]
+async fn obs_038_a_mute_written_with_an_expiry_that_does_not_exist_is_refused() {
+    let n = Node::standalone(config(OWN));
+    let body = |at: Option<&str>| {
+        let mut b = json!({ "devices": ["192.168.0.5"], "kinds": ["dga"] });
+        if let Some(at) = at {
+            b["expires"] = json!(at);
+        }
+        b
+    };
+    for (bad, said) in [
+        ("2099-02-31T00:00:00Z", "exist"),
+        ("2099-04-31T00:00:00Z", "exist"),
+        ("2099-10-05T21:30:00+99:99", "offset"),
+        ("next week", "RFC 3339"),
+    ] {
+        let version = n.version();
+        let e = n
+            .write(ManagedKind::AnomalyMute, "m", Some(body(Some(bad))))
+            .await
+            .unwrap_err();
+        assert!(
+            e.detail.contains(bad) && e.detail.contains(said),
+            "{bad}: {}",
+            e.detail
+        );
+        assert_eq!(n.version(), version, "{bad}: nothing is stored");
+        assert!(n.stored(crate::managed::ANOMALY_MUTE).is_empty(), "{bad}");
+    }
+    n.write(
+        ManagedKind::AnomalyMute,
+        "leap",
+        Some(body(Some("2096-02-29T00:00:00Z"))),
+    )
+    .await
+    .unwrap();
+    n.write(ManagedKind::AnomalyMute, "open", Some(body(None)))
+        .await
+        .unwrap();
+    assert_eq!(n.stored(crate::managed::ANOMALY_MUTE), ["leap", "open"]);
+}

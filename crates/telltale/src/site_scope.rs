@@ -353,7 +353,7 @@ pub(crate) fn backup_warning_for(members: &[(String, String, bool)], ours: &str)
 }
 
 /// Says each line once while the process runs.
-fn said(line: &str) -> bool {
+pub(crate) fn said(line: &str) -> bool {
     static SAID: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     let mut said = SAID
         .get_or_init(Mutex::default)

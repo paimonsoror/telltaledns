@@ -23,6 +23,9 @@ pub const UPSTREAM_SCHEMES: &[&str] = &[
 struct Report<'a> {
     errors: &'a mut Vec<ConfigError>,
     warnings: Vec<String>,
+    /// Whether what is checked is what a person wrote (config files being loaded), not a merged
+    /// configuration with entries stored earlier or a version a cluster sent: see [`expires`].
+    files: bool,
 }
 
 impl Report<'_> {
@@ -34,11 +37,14 @@ impl Report<'_> {
     }
 }
 
-/// Returns warnings; pushes errors.
-pub(crate) fn validate(cfg: &Config, errors: &mut Vec<ConfigError>) -> Vec<String> {
+/// Returns warnings; pushes errors. `files`: the configuration is what config files say (the
+/// loader, unless it was told its text is `stored`), not a merged one (REQ: FLT-005, OBS-038;
+/// issue #200).
+pub(crate) fn validate(cfg: &Config, errors: &mut Vec<ConfigError>, files: bool) -> Vec<String> {
     let mut r = Report {
         errors,
         warnings: Vec::new(),
+        files,
     };
     node(cfg, &mut r);
     listeners(cfg, &mut r);
@@ -1257,6 +1263,9 @@ fn anomaly_mutes(cfg: &Config, r: &mut Report<'_>) {
         for (field, msg) in crate::mute::problems(cfg, m) {
             r.err(format!("{p}.{field}"), msg);
         }
+        if let Some(e) = &m.expires {
+            expires(r, &format!("{p}.expires"), e, "mute");
+        }
     }
 }
 
@@ -1351,14 +1360,38 @@ fn rules(cfg: &Config, r: &mut Report<'_>) {
                 r.err(format!("{p}.groups[{j}]"), format!("unknown group `{g}`"));
             }
         }
-        if let Some(e) = &rule.expires
-            && crate::types::parse_rfc3339(e).is_none()
-        {
-            r.err(
-                format!("{p}.expires"),
-                format!("`{e}` isn't an RFC 3339 time like 2026-10-05T21:30:00Z"),
-            );
+        if let Some(e) = &rule.expires {
+            expires(r, &format!("{p}.expires"), e, "rule");
         }
+    }
+}
+
+/// REQ: FLT-005, OBS-038 (GitHub issue #200) — an `expires` that is not a time. A config file is
+/// refused, and the reason is said (a day the month does not have, a UTC offset past 23:59). A
+/// merged configuration (entries stored through the API, a version a cluster sent) may hold one that
+/// was read as a later time before the calendar was checked: it still validates, with a warning,
+/// because setting every stored entry aside for one end time would be worse, and the rule or mute
+/// counts as ended (`QuickRules::from_config`, `mute::resolve`), never as having no end. A text that
+/// was never a time is an error either way.
+fn expires(r: &mut Report<'_>, path: &str, text: &str, what: &str) {
+    use crate::Rfc3339Error::Form;
+    let Err(why) = crate::types::parse_rfc3339_parts(text) else {
+        return;
+    };
+    if why == Form {
+        r.err(
+            path,
+            format!("`{text}` isn't an RFC 3339 time like 2026-10-05T21:30:00Z"),
+        );
+    } else if r.files {
+        r.err(
+            path,
+            format!("`{text}` is {why}; use a time like 2026-10-05T21:30:00Z"),
+        );
+    } else {
+        r.warn(format!(
+            "{path}: `{text}` is {why}: the {what} counts as ended"
+        ));
     }
 }
 

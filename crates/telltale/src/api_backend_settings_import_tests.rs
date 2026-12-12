@@ -1008,6 +1008,130 @@ expires = "2001-01-01T00:00:00Z"
     );
 }
 
+/// REQ: API-014, FLT-005 (ADR-268; GitHub issue #200) — an `expires` that names a day the calendar
+/// does not have, or a UTC offset past 23:59, is not a time: the rule or mute is refused with the
+/// reason, like any `expires` that is no time, and nothing is stored while one is.
+#[tokio::test]
+async fn api_014_import_refuses_an_expiry_that_does_not_exist() {
+    let n = Node::standalone(OWN);
+    let text = file(
+        r#"
+[[rule]]
+id = "feb.example"
+action = "block"
+domain = "feb.example"
+expires = "2099-02-31T00:00:00Z"
+
+[[rule]]
+id = "leap.example"
+action = "block"
+domain = "leap.example"
+expires = "2096-02-29T00:00:00Z"
+
+[[rule]]
+id = "offset.example"
+action = "block"
+domain = "offset.example"
+expires = "2099-10-05T21:30:00+99:99"
+
+[[anomaly_mute]]
+name = "febmute"
+devices = ["192.168.0.5"]
+kinds = ["rate_spike"]
+expires = "2099-04-31T00:00:00Z"
+"#,
+    );
+    let out = n
+        .import(&text, &["rule", "anomaly_mute"], false, None)
+        .await
+        .unwrap();
+    for (kind, name, said) in [
+        ("rule", "feb.example", "exist"),
+        ("rule", "offset.example", "offset"),
+        ("anomaly_mute", "febmute", "exist"),
+    ] {
+        let o = outcome(&out, kind, name);
+        assert_eq!(o.outcome, "refused", "{name}: {o:?}");
+        let why = o.reason.clone().unwrap_or_default();
+        assert!(
+            why.contains("expires") && why.contains(said),
+            "{name}: {why}"
+        );
+    }
+    assert_eq!(outcome(&out, "rule", "leap.example").outcome, "add");
+    let stop = n.apply(&text, &["rule", "anomaly_mute"]).await.unwrap_err();
+    assert!(
+        stop.detail.contains("feb.example") && stop.detail.contains("febmute"),
+        "{}",
+        stop.detail
+    );
+    assert!(
+        n.stored("rule").is_empty(),
+        "nothing is stored while one is refused"
+    );
+}
+
+/// REQ: API-014, FLT-005 (ADR-268; GitHub issue #200) — what the file says that this node never
+/// imports is refused before the name is looked at, and an `expires` that is not a time that exists
+/// is one of those (a refusal stops an apply; a name conflict does not): a rule or mute of a name
+/// that is stored here already is `refused` with the reason, not a `conflict`. The planner's own
+/// refusal, which says the same for a new name, is never reached for it.
+#[tokio::test]
+async fn api_014_import_refuses_an_expiry_that_does_not_exist_before_it_looks_at_the_name() {
+    let n = Node::standalone(OWN);
+    let entries = |rule_end: &str, mute_end: &str| {
+        file(&format!(
+            "[[rule]]\nid = \"stored.example\"\naction = \"block\"\ndomain = \"stored.example\"\nexpires = \"{rule_end}\"\n\n\
+             [[anomaly_mute]]\nname = \"storedmute\"\ndevices = [\"192.168.0.5\"]\nkinds = [\"rate_spike\"]\nexpires = \"{mute_end}\"\n"
+        ))
+    };
+    n.apply(
+        &entries("2099-03-01T00:00:00Z", "2099-04-30T00:00:00Z"),
+        &["rule", "anomaly_mute"],
+    )
+    .await
+    .unwrap();
+    assert_eq!(n.stored("rule"), ["stored.example"]);
+    assert_eq!(n.stored("anomaly_mute"), ["storedmute"]);
+    // The same names, with an end that does not exist.
+    for (rule_end, mute_end, rule_said, mute_said) in [
+        (
+            "2099-02-31T00:00:00Z",
+            "2099-04-31T00:00:00Z",
+            "exist",
+            "exist",
+        ),
+        (
+            "2099-10-05T21:30:00+99:99",
+            "2099-10-05T21:30:00+00:60",
+            "offset",
+            "offset",
+        ),
+    ] {
+        let text = entries(rule_end, mute_end);
+        let out = n
+            .import(&text, &["rule", "anomaly_mute"], false, None)
+            .await
+            .unwrap();
+        for (kind, name, said) in [
+            ("rule", "stored.example", rule_said),
+            ("anomaly_mute", "storedmute", mute_said),
+        ] {
+            let o = outcome(&out, kind, name);
+            assert_eq!(o.outcome, "refused", "{rule_end} {mute_end}: {o:?}");
+            let why = o.reason.clone().unwrap_or_default();
+            assert!(
+                why.contains("expires") && why.contains(said),
+                "{name}: {why}"
+            );
+        }
+        assert!(
+            n.apply(&text, &["rule", "anomaly_mute"]).await.is_err(),
+            "a refused entry stops an apply"
+        );
+    }
+}
+
 // ---- one change, in order, or none
 
 const WHOLE: &str = r#"

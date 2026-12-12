@@ -74,14 +74,24 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// The shared settings from the commit in use, as the JSON `with_shared` takes.
+///
+/// REQ: CLU-003, FLT-005 (GitHub issue #200) — the commit was checked when it was fetched
+/// ([`check`], strictly); this reads it back from disk at every reload, as stored: an `expires` that
+/// is not a time that exists, accepted before the calendar was checked, is a warning and the rule
+/// counts as ended, not a reason to drop the Git source's whole commit.
 pub(crate) fn shared(cfg: &Config) -> Option<serde_json::Value> {
     let text = std::fs::read_to_string(cluster_dir(cfg).join(SHARED)).ok()?;
-    parse(&text).ok()
+    parse(&text, true).ok()
 }
 
-/// Loads a commit's file as a TelltaleDNS configuration and returns its shared part.
-fn parse(text: &str) -> Result<serde_json::Value, String> {
-    let loaded = Loader::new().toml_str("git", text).load().map_err(|errs| {
+/// Loads a commit's file as a TelltaleDNS configuration and returns its shared part. `stored`: the
+/// file is a commit that was accepted earlier ([`Loader::stored`]), not one being checked.
+fn parse(text: &str, stored: bool) -> Result<serde_json::Value, String> {
+    let mut commit = Loader::new().toml_str("git", text);
+    if stored {
+        commit = commit.stored();
+    }
+    let loaded = commit.load().map_err(|errs| {
         errs.iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
@@ -93,7 +103,7 @@ fn parse(text: &str) -> Result<serde_json::Value, String> {
 /// Checks a commit's file: it must load, and the cluster's configuration it makes (merged
 /// with this node's own settings) must validate.
 fn check(file: &Config, text: &str) -> Result<(), String> {
-    let shared = parse(text)?;
+    let shared = parse(text, false)?;
     let merged = telltale_config::shared::with_shared(file, &shared).map_err(|errs| {
         errs.iter()
             .map(ToString::to_string)
@@ -720,6 +730,51 @@ mod tests {
             check(&file, "[nonsense]\nx = 1\n").is_err(),
             "unknown section"
         );
+    }
+
+    // REQ: CLU-003, FLT-005 (GitHub issue #200) — a commit is checked strictly once, when it is
+    // fetched: a quick rule whose `expires` is a day the calendar doesn't have is refused then. The
+    // commit that is in use is read back from disk at every reload, and it may have been accepted
+    // before the calendar was checked: it is read as the shared settings it was, not refused (that
+    // would drop the Git primary's whole source and leave the cluster on its own files), and the
+    // rule counts as ended.
+    #[test]
+    fn clu_003_a_stored_commit_with_an_expiry_that_does_not_exist_is_still_the_source() {
+        let rule = |at: &str| {
+            format!(
+                "[[rule]]\nid = \"r1\"\naction = \"block\"\ndomain = \"a.example\"\nexpires = \"{at}\"\n"
+            )
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.node.data_dir =
+            telltale_config::SafeString::new(tmp.path().to_string_lossy().into_owned()).unwrap();
+        std::fs::create_dir_all(cluster_dir(&cfg)).unwrap();
+        let keep = |text: &str| std::fs::write(cluster_dir(&cfg).join(SHARED), text).unwrap();
+
+        // A real date: stored and read back, as before.
+        keep(&rule("2099-03-01T00:00:00Z"));
+        let v = shared(&cfg).expect("a commit that was accepted");
+        assert_eq!(v["rule"][0]["id"], "r1");
+        // A day that does not exist (and an offset that does not): the stored commit is read, with the
+        // text as it is; it is the fetch-time check that refuses them.
+        for bad in [
+            "2099-02-31T00:00:00Z",
+            "2099-03-01T00:00:00+99:99",
+            "2099-03-01T00:00:00+-1:00",
+        ] {
+            keep(&rule(bad));
+            let v = shared(&cfg).unwrap_or_else(|| panic!("{bad}: the stored commit is dropped"));
+            assert_eq!(v["rule"][0]["expires"], bad, "{bad}");
+            let e = check(&cfg, &rule(bad)).expect_err(bad);
+            assert!(
+                e.contains("rule[0].expires") && e.contains(bad),
+                "{bad}: {e}"
+            );
+        }
+        // What was never a time is not read from disk either: a damaged file stays unread.
+        keep(&rule("next week"));
+        assert!(shared(&cfg).is_none());
     }
 
     // REQ: CLU-003 — a commit's file whose tables are nested beyond the limit is refused like any

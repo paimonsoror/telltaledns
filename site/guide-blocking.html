@@ -153,6 +153,7 @@ groups = ["kids"]                # or devices = ["Mom phone", "192.168.1.40"]; n
 expires = "2026-10-06T07:00:00Z" # optional (RFC 3339)
 note = "school night"</code></pre>
       <p class="muted">Useful with GitOps. The API can't remove rules defined in a file.</p>
+      <p>An <code>expires</code> has to be a time that exists: the day has to be in its month (29 February only in a leap year) and a UTC offset can be at most <code>±23:59</code>. <code>2026-02-31T00:00:00Z</code> is refused, not read as 3 March: a config file that has one doesn't load (run <code>telltale config check</code> on your files before an upgrade), and the API refuses it. A rule stored earlier with such a time counts as already ended and never applies; it stays in the list, shown as expired, until you remove it.</p>
     </div>
 
     <div class="panel" id="quick-api"><h3>API / CLI</h3>

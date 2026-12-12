@@ -203,6 +203,19 @@ pub(crate) fn build_dynamic(
     let zones = load_zones(cfg)?;
     // REQ: FLT-005 (ADR-220) — the groups follow the site this node announces.
     let mut policy = Policy::from_config_for_site(cfg, local, &crate::site_scope::announced(cfg));
+    // REQ: FLT-005 (GitHub issue #200) — a quick rule whose `expires` is not a time that exists
+    // counts as ended: said for each rule and text once while the process runs (every reload builds
+    // this again, and the rule stays until a person removes it), here and not in the policy, which
+    // `build_candidate` builds too, silently. Never on the query path.
+    for (id, expires) in policy.quick.unreadable_expiries() {
+        if crate::site_scope::said(&format!("expiry {id} {expires}")) {
+            warn!(
+                rule = %id,
+                expires = %expires,
+                "a quick rule's `expires` is not a time that exists: the rule counts as ended and never applies"
+            );
+        }
+    }
     policy.zones = Arc::new(zones);
     Ok((router, policy))
 }
@@ -2753,6 +2766,69 @@ mod tests {
             router,
             policy,
         )
+    }
+
+    // REQ: FLT-005 (GitHub issue #200) — a quick rule whose stored `expires` is not a time that exists
+    // counts as ended, and the node says so: once, with the rule's id and the text, by the build the
+    // node serves with (start, a reload), not by the candidate a simulation builds beside it (silent,
+    // one per request), and not again at the next reload while the rule and its text are the same.
+    #[test]
+    fn flt_005_an_expiry_that_does_not_exist_is_said_once_by_the_build_that_serves() {
+        let bad = "2099-02-31T00:00:00Z";
+        let mut cfg = config_of(
+            "[[rule]]\nid = \"r-said-bad\"\naction = \"block\"\ndomain = \"a.example\"\nexpires = \"2099-03-01T00:00:00Z\"\n\
+             [[rule]]\nid = \"r-said-fine\"\naction = \"block\"\ndomain = \"b.example\"\nexpires = \"2099-03-01T00:00:00Z\"\n",
+        );
+        let set = |cfg: &mut Config, id: usize, at: &str| {
+            cfg.rule[id].expires = Some(telltale_config::SafeString::new(at).unwrap());
+        };
+        set(&mut cfg, 0, bad);
+        // What the two builds said about a rule (the id is in the line, with the text).
+        let about = |lines: &[(tracing::Level, String)], id: &str| {
+            lines
+                .iter()
+                .filter(|(_, t)| t.contains(id))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        // A simulation's candidate: nothing, however many.
+        for _ in 0..2 {
+            let (built, lines) = crate::test_log::said(|| build_candidate(&cfg));
+            built.unwrap();
+            assert!(about(&lines, "r-said-").is_empty(), "{lines:?}");
+        }
+        // The first build the node serves with: one warning for the rule that cannot be read, none
+        // for the one that can.
+        let (built, lines) = crate::test_log::said(|| build_dynamic(&cfg, None));
+        built.unwrap();
+        let said = about(&lines, "r-said-");
+        assert_eq!(said.len(), 1, "{lines:?}");
+        assert_eq!(said[0].0, tracing::Level::WARN, "{said:?}");
+        assert!(
+            said[0].1.contains("r-said-bad") && said[0].1.contains(bad),
+            "the rule and its text: {said:?}"
+        );
+        // The next reloads, the rule unchanged: nothing more (every API write is a reload).
+        for _ in 0..2 {
+            let (built, lines) = crate::test_log::said(|| build_dynamic(&cfg, None));
+            built.unwrap();
+            assert!(about(&lines, "r-said-").is_empty(), "{lines:?}");
+        }
+        // Another text of the same rule is something new to say, and so is another rule.
+        set(&mut cfg, 0, "2099-04-31T00:00:00Z");
+        set(&mut cfg, 1, "2099-03-01T00:00:00+99:99");
+        let (built, lines) = crate::test_log::said(|| build_dynamic(&cfg, None));
+        built.unwrap();
+        let said = about(&lines, "r-said-");
+        assert_eq!(said.len(), 2, "{lines:?}");
+        assert!(
+            said.iter()
+                .any(|(_, t)| t.contains("r-said-bad") && t.contains("2099-04-31T00:00:00Z"))
+                && said
+                    .iter()
+                    .any(|(_, t)| t.contains("r-said-fine") && t.contains("+99:99")),
+            "{said:?}"
+        );
     }
 
     fn lease_at(last: u8, mac: &str) -> crate::devices::Lease {

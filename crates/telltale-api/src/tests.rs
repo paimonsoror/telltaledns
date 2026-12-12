@@ -1752,6 +1752,33 @@ async fn api_001_errors_are_problem_json_with_codes_and_hints() {
     );
 }
 
+// REQ: OBS-033, API-001 (GitHub issue #200) — a time parameter that names a day the calendar does
+// not have, or a UTC offset past 23:59, is a 400 `invalid_parameter` that names the parameter and
+// says what is wrong with the time; it is not read as another date.
+#[tokio::test]
+async fn obs_033_a_time_parameter_that_names_no_day_is_a_400_that_says_so() {
+    let (app, _) = app();
+    for (path, param, at, said) in [
+        ("summary", "from", "2026-02-31T00:00:00Z", "exist"),
+        ("summary", "from", "2025-02-29T00:00:00Z", "exist"),
+        ("summary", "from", "2026-10-05T21:30:00%2B99:99", "offset"),
+        ("timeseries", "to", "2026-04-31T00:00:00Z", "exist"),
+    ] {
+        let (status, ctype, v) = get(&app, &format!("/api/v1/stats/{path}?{param}={at}")).await;
+        assert_eq!(
+            (status, ctype.as_str()),
+            (StatusCode::BAD_REQUEST, "application/problem+json"),
+            "{param}={at}: {v}"
+        );
+        assert_eq!(v["code"], "invalid_parameter", "{v}");
+        let detail = v["detail"].as_str().unwrap();
+        assert!(
+            detail.contains(&format!("`{param}`")) && detail.contains(said),
+            "{detail}"
+        );
+    }
+}
+
 // REQ: API-005 (ADR-158) — `hour=rolling` reads the last 60 minutes, for clients only.
 #[tokio::test]
 async fn api_005_top_clients_over_the_rolling_hour() {
