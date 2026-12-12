@@ -2082,16 +2082,21 @@ pub struct ReverseDnsConfig {
     /// Look up the reverse-DNS name of devices that have no other name (off by default). A name
     /// you give a device, its router's DHCP name, and its mDNS name come first.
     pub enabled: bool,
-    /// Only devices in these networks are looked up (addresses or networks). Empty: every device.
-    /// List the networks your own reverse zones cover so other devices' addresses never reach
-    /// the upstreams.
+    /// Only devices in these networks are looked up (addresses or networks, at most 1,000).
+    /// Empty: none; `0.0.0.0/0` and `::/0` cover every address. List the networks your own
+    /// reverse zones cover so other devices' addresses never reach the upstreams.
     pub networks: Vec<Cidr>,
 }
 
 impl ReverseDnsConfig {
-    /// Whether `ip` is looked up: on, and in `networks` (or `networks` is empty).
+    /// Whether `ip` is looked up: on, and in `networks`. `::`, `0.0.0.0` and multicast addresses
+    /// identify no device and are never looked up.
     pub fn covers(&self, ip: std::net::IpAddr) -> bool {
-        self.enabled && (self.networks.is_empty() || self.networks.iter().any(|n| n.contains(ip)))
+        let ip = ip.to_canonical();
+        self.enabled
+            && !ip.is_unspecified()
+            && !ip.is_multicast()
+            && self.networks.iter().any(|n| n.contains(ip))
     }
 }
 

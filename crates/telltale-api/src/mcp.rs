@@ -1533,11 +1533,11 @@ pub fn write_tools() -> Vec<WriteTool> {
         // REQ: API-015, AGT-007 (T48.1) — device names from reverse DNS, as a plan.
         WriteTool {
             name: "plan_set_reverse_dns",
-            description: "Plans a change (nothing changes until apply_plan). Turns device names from reverse DNS on or off: a device with no other name (none given to it, none from its router or mDNS) is named by the PTR record of its address, looked up the way a client's PTR query is answered (local names and zones, then forwarded domains and stub zones, then the upstreams). `networks` limits the lookups to addresses in these networks (replaces the current list; empty: every device), so other devices' addresses never reach the upstreams. Fields left out keep their current values. Applies to every node; DNS answers don't change. Needs config:write:reverse_dns (and config:read to read the current settings).",
+            description: "Plans a change (nothing changes until apply_plan). Turns device names from reverse DNS on or off: a device with no other name (none given to it, none from its router or mDNS) is named by the PTR record of its address, looked up the way a client's PTR query is answered (local names and zones, then forwarded domains and stub zones, then the upstreams). Only addresses in `networks` are looked up (replaces the current list; empty: none; 0.0.0.0/0 and ::/0 cover every address), so other devices' addresses never reach the upstreams; ::, 0.0.0.0 and multicast addresses never are, and nothing is while the query log's privacy level hides clients (2 or higher). Fields left out keep their current values. Applies to every node; DNS answers don't change. Needs config:write:reverse_dns (and config:read to read the current settings).",
             input_schema: || {
                 json!({"type": "object", "properties": {
                 "enabled": {"type": "boolean", "description": "Name devices from reverse DNS (on) or not (off; the networks are kept)."},
-                "networks": {"type": "array", "items": {"type": "string"}, "description": "Addresses or networks looked up, e.g. 10.20.0.0/16 (replaces the current list; empty: every device)."},
+                "networks": {"type": "array", "items": {"type": "string"}, "description": "Addresses or networks looked up, e.g. 10.20.0.0/16 (replaces the current list; empty: none; 0.0.0.0/0 and ::/0: every address)."},
                 "reason": reason_schema()
             }, "required": ["reason"], "additionalProperties": false})
             },

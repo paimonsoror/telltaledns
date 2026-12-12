@@ -5540,6 +5540,45 @@ groups = ["kids"]
         assert_eq!(at_public.load(Ordering::SeqCst), 1);
     }
 
+    /// REQ: API-015 — `ptr_of`: the first PTR past a CNAME chain (RFC 2317) with its TTL, without
+    /// the final dot; NXDOMAIN and no data name nothing, for the SOA's TTL; SERVFAIL (any other
+    /// RCODE) is no answer, so the last name is kept and the address asked again later.
+    #[test]
+    fn api_015_ptr_of_reads_names_negative_answers_and_failures() {
+        let qname = NameBuf::from_presentation("12.4.20.10.in-addr.arpa").unwrap();
+        let mut q = [0u8; 512];
+        let len = build_query(&mut q, 7, &qname, rtype::PTR, 1, true, None).unwrap();
+        let question = parse_query(&q[..len]).unwrap();
+        let reply = |rc: u16, fill: &dyn Fn(&mut ResponseBuilder<'_>)| {
+            let mut out = [0u8; 512];
+            let mut b = ResponseBuilder::new(&question, &mut out, rc).unwrap();
+            fill(&mut b);
+            let len = b.finish(None).unwrap();
+            out[..len].to_vec()
+        };
+        let alias = NameBuf::from_presentation("12.0-25.4.20.10.in-addr.arpa").unwrap();
+        let target = NameBuf::from_presentation("pc12.corp.example").unwrap();
+        let chained = reply(rcode::NOERROR, &|b: &mut ResponseBuilder<'_>| {
+            b.answer_cname(3600, &alias).unwrap();
+            b.answer_rdata(Some(&alias), rtype::PTR, 300, target.as_wire())
+                .unwrap();
+        });
+        assert_eq!(
+            ptr_of(&chained),
+            Some((Some("pc12.corp.example".into()), 300))
+        );
+        let nxdomain = reply(rcode::NXDOMAIN, &|b: &mut ResponseBuilder<'_>| {
+            b.authority_soa(900).unwrap();
+        });
+        assert_eq!(ptr_of(&nxdomain), Some((None, 900)));
+        let no_data = reply(rcode::NOERROR, &|b: &mut ResponseBuilder<'_>| {
+            b.authority_soa(120).unwrap();
+        });
+        assert_eq!(ptr_of(&no_data), Some((None, 120)));
+        let servfail = reply(rcode::SERVFAIL, &|_: &mut ResponseBuilder<'_>| {});
+        assert_eq!(ptr_of(&servfail), None);
+    }
+
     /// A stub upstream on loopback that answers every question NOERROR (no records) and counts
     /// what it was asked.
     async fn counting_upstream() -> (std::net::SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {

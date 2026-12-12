@@ -638,7 +638,8 @@ async fn api_010_client_id_device_reads_work_or_refuse_with_the_reason() {
 
 // REQ: API-015 (T48.1, ADR-270) — a reverse-DNS name comes last: a configured device and a router's
 // DHCP name win, an address outside `[reverse_dns] networks` is never named or asked for, IPv6
-// addresses are named too, and turning it off hides the names at once.
+// addresses are named too, and turning it off, or a query-log privacy level that hides clients,
+// hides the names at once.
 #[tokio::test]
 async fn api_015_reverse_dns_names_only_devices_without_another_name() {
     let n = node(&format!(
@@ -692,7 +693,12 @@ async fn api_015_reverse_dns_names_only_devices_without_another_name() {
     assert_eq!(shown("10.0.0.32").as_deref(), Some("pc32.corp.example"));
     assert_eq!(shown("fd00::32").as_deref(), Some("pc32-v6.corp.example"));
     assert_eq!(shown("10.9.0.1"), None, "outside the networks");
+    let mut hidden = (**n.src.config.load()).clone();
+    hidden.telemetry.qlog.privacy_level = 2;
+    n.src.config.store(std::sync::Arc::new(hidden));
+    assert_eq!(shown("10.0.0.32"), None, "the query log hides clients");
     let mut off = (**n.src.config.load()).clone();
+    off.telemetry.qlog.privacy_level = 0;
     off.reverse_dns.enabled = false;
     n.src.config.store(std::sync::Arc::new(off));
     assert_eq!(shown("10.0.0.32"), None, "turned off");

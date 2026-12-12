@@ -155,11 +155,7 @@ pub(crate) fn device_name(src: &Sources, ip: [u8; 16]) -> Option<String> {
         })
         // REQ: API-015 (T48.1) — last, the address's reverse-DNS name (IPv6 too), when
         // `[reverse_dns]` covers it; an address without one yet is looked up in the background.
-        .or_else(|| {
-            src.pipeline
-                .reverse_names
-                .name(ip, &src.config.load().reverse_dns)
-        })
+        .or_else(|| src.pipeline.reverse_names.name(ip, &src.config.load()))
 }
 
 /// REQ: OBS-001, API-010 (ADR-218) — an analytics client as the API shows it: a client-ID device's
@@ -6185,17 +6181,37 @@ fn forward_of(v: &serde_json::Value, name: &str) -> Result<crate::managed::Forwa
     })
 }
 
-/// AGT-002 impact of a local-name or forward change: recent queries for the name (or names
-/// under the domain), and a sentence.
-/// REQ: API-015 (T48.1) — what setting (`set`) or reverting `[reverse_dns]` does.
-fn reverse_dns_impact(set: bool) -> String {
-    if set {
-        "Applies on every node at once: while it's on, devices without another name are named from reverse DNS as they are shown. DNS answers don't change.".into()
+/// REQ: API-015 (T48.1) — what setting (`set`) or reverting `[reverse_dns]` does, and which
+/// addresses `cfg`, the configuration it leads to, looks up.
+fn reverse_dns_impact(cfg: &telltale_config::Config, set: bool) -> String {
+    let r = &cfg.reverse_dns;
+    let when = if set {
+        "Applies on every node at once."
     } else {
-        "The config file's reverse-DNS settings (or the default: off) apply again.".into()
-    }
+        "The config file's reverse-DNS settings (or the default: off) apply again."
+    };
+    let which = if !r.enabled {
+        "No address is looked up: it's off.".to_owned()
+    } else if cfg.telemetry.qlog.privacy_level >= 2 {
+        "No address is looked up while the query log's privacy level hides clients (2 or higher)."
+            .to_owned()
+    } else if r.networks.is_empty() {
+        "No address is looked up until networks lists some (0.0.0.0/0 and ::/0 cover every address).".to_owned()
+    } else {
+        let mut shown: Vec<String> = r.networks.iter().take(5).map(ToString::to_string).collect();
+        if r.networks.len() > 5 {
+            shown.push(format!("{} more", r.networks.len() - 5));
+        }
+        format!(
+            "Devices without another name are named from reverse DNS as they are shown, if their address is in {} (never ::, 0.0.0.0 or a multicast address); no other address is looked up.",
+            shown.join(", ")
+        )
+    };
+    format!("{when} {which} DNS answers don't change.")
 }
 
+/// AGT-002 impact of a local-name or forward change: recent queries for the name (or names
+/// under the domain), and a sentence.
 fn managed_impact(src: &Sources, kind: ManagedKind, name: &str, setting: bool) -> (u64, String) {
     let agg = src.pipeline.telemetry.aggregates();
     let under = format!(".{name}");
@@ -6223,7 +6239,9 @@ fn managed_impact(src: &Sources, kind: ManagedKind, name: &str, setting: bool) -
         (ManagedKind::Forward, false) => format!(
             "Names under `{name}` go back to the default upstreams; {recent_queries} queries for them in the last two hours (at least)."
         ),
-        (ManagedKind::Rule, _) => String::new(), // rule_impact says it better
+        // `rule_impact` says it better; for reverse DNS, `plan_singleton`, which knows the networks
+        // (REQ: API-015, `reverse_dns_impact`).
+        (ManagedKind::Rule | ManagedKind::ReverseDns, _) => String::new(),
         (ManagedKind::Upstream | ManagedKind::UpstreamGroup, _) => {
             "Applies on the next query; answers already cached stay until they expire.".into()
         }
@@ -6270,7 +6288,6 @@ fn managed_impact(src: &Sources, kind: ManagedKind, name: &str, setting: bool) -
         (ManagedKind::Simulate, false) => {
             "The config file's simulation settings (or the defaults) apply again to the next simulation.".into()
         }
-        (ManagedKind::ReverseDns, set) => reverse_dns_impact(set),
         (ManagedKind::Rollout, true) => {
             "Applies to the next change, on every node; this change itself is published at once, not staged.".into()
         }
@@ -6883,7 +6900,11 @@ fn plan_singleton(
     };
     let change = singleton_change_with(w.kind, &file, &mut entries, w.body.as_ref(), inherited)?;
     let warnings = telltale_config::validate_config(&change.merged).unwrap_or_default();
-    let (recent_queries, impact) = managed_impact(src, w.kind, "default", change.body.is_some());
+    let (recent_queries, mut impact) =
+        managed_impact(src, w.kind, "default", change.body.is_some());
+    if w.kind == ManagedKind::ReverseDns {
+        impact = reverse_dns_impact(&change.merged, change.body.is_some());
+    }
     Ok(ManagedPlan {
         name: "default".to_owned(),
         before: Some(change.before),
@@ -9635,6 +9656,15 @@ mod ratelimit_tests {
         assert_eq!(on.before["enabled"], false);
         assert!(on.merged.reverse_dns.covers("fd00::5".parse().unwrap()));
         assert!(!on.merged.reverse_dns.covers("192.168.1.5".parse().unwrap()));
+        // The plan says which addresses are looked up.
+        let said = reverse_dns_impact(&on.merged, true);
+        assert!(said.contains("10.20.0.0/16, fd00::/8"), "{said}");
+        let mut none = on.merged.clone();
+        none.reverse_dns.networks.clear();
+        assert!(reverse_dns_impact(&none, true).contains("No address"));
+        let mut hidden = on.merged.clone();
+        hidden.telemetry.qlog.privacy_level = 2;
+        assert!(reverse_dns_impact(&hidden, true).contains("privacy level"));
         let bad = serde_json::json!({ "enabled": true, "networks": ["10.300.0.0/16"] });
         assert!(singleton_change(ManagedKind::ReverseDns, &f, &mut entries, Some(&bad)).is_err());
         let back = singleton_change(ManagedKind::ReverseDns, &f, &mut entries, None).unwrap();

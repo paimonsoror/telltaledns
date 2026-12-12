@@ -2077,8 +2077,9 @@ pub(crate) async fn delete_simulate_settings(
 ///
 /// The body has the same fields as `[reverse_dns]` in `telltale.toml`: `enabled` (look up the
 /// reverse-DNS name of devices that have no other name; off by default) and `networks` (only
-/// addresses in these networks are looked up, e.g. `["10.20.0.0/16"]`; empty: every device).
-/// Names are asked the way a client's PTR query is answered: local names and zones, then the
+/// addresses in these networks are looked up, e.g. `["10.20.0.0/16"]`; empty: none; `0.0.0.0/0`
+/// and `::/0`: every address). Nothing is looked up while the query log hides clients. Names are
+/// asked the way a client's PTR query is answered: local names and zones, then the
 /// routes (forwarded domains, stub zones), then the upstreams. It replaces the whole section
 /// until it's deleted again, on every node of a cluster.
 #[utoipa::path(put, path = "/api/v1/reverse-dns/default", tag = "config",
