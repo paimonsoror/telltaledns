@@ -555,7 +555,7 @@ mod tests {
             let p = find(&id).unwrap_or_else(|| panic!("missing {id}"));
             assert_eq!(p.filtering, filtering);
             assert!(p.dnssec && !p.ecs);
-            assert!(p.params.is_empty());
+            assert_eq!(p.params, Vec::<String>::new());
             let expected = [
                 format!("udp://86.54.11.{first}"),
                 format!("udp://86.54.11.{second}"),
