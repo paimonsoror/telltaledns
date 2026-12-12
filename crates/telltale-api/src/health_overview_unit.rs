@@ -555,6 +555,28 @@ fn obs_045_upstreams_by_name_never_by_address() {
     assert_eq!(o.signals.upstreams.total, 20, "the signal counts them all");
 }
 
+// REQ: UPS-007, OBS-015, OBS-040 (ADR-273) — `no_default_upstream` is about whether upstreams
+// answer the queries no route matches, so the upstreams signal has its level (never healthier than
+// the verdict) and no other signal does.
+#[test]
+fn obs_015_no_default_upstream_makes_the_upstreams_signal_severe() {
+    let o = assemble(inputs(
+        vec![("a", part("a"))],
+        view(false, vec![]),
+        health(vec![reason("severe", "no_default_upstream", Some("a"))]),
+    ));
+    assert_eq!(o.status.level, "severe");
+    assert_eq!(o.status.headline.code, "no_default_upstream");
+    assert_eq!(o.signals.upstreams.level, "severe");
+    assert_eq!(o.signals.nodes.level, "healthy");
+    let none = assemble(inputs(
+        vec![("a", part("a"))],
+        view(false, vec![]),
+        health(vec![]),
+    ));
+    assert_eq!(none.signals.upstreams.level, "healthy");
+}
+
 fn bucket(start: u64, total: u32, servfail: &[(&str, u32)], stale: u32) -> TimeBucket {
     let mut b = TimeBucket {
         start_unix_seconds: start,

@@ -91,6 +91,16 @@ pub(crate) struct Local<'a> {
     pub(crate) kubernetes_missing_s: Option<u64>,
     /// REQ: OBS-040 (ADR-225) — its history store fails (`None`: it works).
     pub(crate) history: Option<crate::rollup_errors::Unavailable>,
+    /// REQ: UPS-007, OBS-015 (ADR-273) — its running router has upstream groups, and no upstream
+    /// for the queries no route matches ([`lacks_unrouted_upstream`]).
+    pub(crate) unrouted_without_upstream: bool,
+}
+
+/// REQ: UPS-007, OBS-015 (ADR-273) — whether `router` has upstream groups and no upstream for the
+/// queries no route matches (no group `default`, no route that applies to every query). A router
+/// with no group at all is a node still waiting for its configuration: it says nothing.
+pub(crate) fn lacks_unrouted_upstream(router: &telltale_upstream::Router) -> bool {
+    !router.is_empty() && !router.unrouted_has_upstream()
 }
 
 /// REQ: OBS-020 (ADR-107) — listeners (or extra targets) that failed their probe twice in a
@@ -208,6 +218,16 @@ pub(crate) fn local_reasons(l: &Local<'_>) -> Vec<HealthReason> {
         ));
     }
     upstream_reasons(l.upstreams, &mut out);
+    // REQ: UPS-007, OBS-015 (ADR-273) — a serving node with upstream groups and no upstream for the
+    // queries no route matches: those queries are refused. Severe, once per node, no parameters.
+    if l.serving && l.unrouted_without_upstream {
+        out.push(reason(
+            SEVERE,
+            "no_default_upstream",
+            "queries that match no route have no upstream: there is no upstream group `default`, and no route applies to every query".into(),
+            "#/upstreams",
+        ));
+    }
     probe_reasons(l, &mut out);
     let sum =
         |f: &dyn Fn(&TimeBucket) -> u32| -> u64 { l.recent.iter().map(|b| u64::from(f(b))).sum() };
@@ -734,6 +754,7 @@ mod tests {
             kubernetes_stale_s: None,
             kubernetes_missing_s: None,
             history: None,
+            unrouted_without_upstream: false,
         }
     }
 
@@ -804,6 +825,8 @@ mod tests {
         l.kubernetes_stale_s = Some(1_200);
         l.kubernetes_missing_s = Some(45);
         l.disk_used_percent = Some(93.46);
+        // REQ: UPS-007, OBS-015 (ADR-273) — no upstream for the queries no route matches.
+        l.unrouted_without_upstream = true;
         let mut all = local_reasons(&l);
         // The cluster's own: a node down, one behind, a pin, a stuck rollout.
         let node = |id: &str, connected: bool, lag: u64| ClusterNode {
@@ -881,6 +904,7 @@ mod tests {
                     ("upstreams", "lab1".into()),
                 ],
             ),
+            ("no_default_upstream", vec![]),
             ("rate_limited", vec![("total", 3_u64.into())]),
             (
                 "servfail_rate",
@@ -1035,7 +1059,7 @@ mod tests {
         let mut codes: Vec<&str> = all.iter().map(|r| r.code.as_str()).collect();
         codes.sort_unstable();
         codes.dedup();
-        assert_eq!(codes.len(), 22, "every code of OBS-015: {codes:?}");
+        assert_eq!(codes.len(), 23, "every code of OBS-015: {codes:?}");
         for code in codes {
             let row = docs
                 .lines()
@@ -1173,6 +1197,157 @@ mod tests {
         let h = summarize(local_reasons(&local(&ups, &[])), vec![], String::new());
         assert_eq!(h.level, "healthy");
         assert_eq!(h.reasons.len(), 0);
+    }
+
+    // REQ: UPS-007, OBS-015 (ADR-273) — a serving node whose router has upstream groups and no
+    // upstream for the queries no route matches is severe, with no parameters and a link to the
+    // Upstreams page; a node that isn't serving says only that; nothing is said while the node has
+    // an upstream for them.
+    #[test]
+    fn obs_015_no_upstream_for_unrouted_queries_is_severe() {
+        let ups = [up("quad9", &["edge"], "closed")];
+        let mut l = local(&ups, &[]);
+        assert_eq!(
+            local_reasons(&l),
+            vec![],
+            "an upstream for those queries: nothing"
+        );
+        l.unrouted_without_upstream = true;
+        let h = summarize(local_reasons(&l), vec![], String::new());
+        assert_eq!(h.level, "severe");
+        assert_eq!(codes(&h), vec![("severe", "no_default_upstream")]);
+        let r = &h.reasons[0];
+        assert!(r.params.is_empty(), "{:?}", r.params);
+        assert_eq!(r.link.as_deref(), Some("#/upstreams"));
+        assert!(
+            r.summary.contains("no upstream group `default`")
+                && r.summary.contains("no route applies to every query"),
+            "{}",
+            r.summary
+        );
+        l.serving = false;
+        let h = summarize(local_reasons(&l), vec![], String::new());
+        assert_eq!(codes(&h), vec![("severe", "not_serving")]);
+    }
+
+    /// A router for the upstream `a`, the upstream group `edge`, and `more`.
+    fn router_of(more: &str) -> telltale_upstream::Router {
+        let toml = format!(
+            "[[upstream]]\nname = \"a\"\nurl = \"udp://192.0.2.1:53\"\n\
+             [[upstream_group]]\nname = \"edge\"\nmembers = [\"a\"]\n{more}"
+        );
+        let cfg = telltale_config::Loader::new()
+            .toml_str("t.toml", toml)
+            .env(Vec::<(String, String)>::new())
+            .load()
+            .map_err(|e| format!("{e:?}"))
+            .unwrap()
+            .config;
+        telltale_upstream::Router::from_config(&cfg).unwrap()
+    }
+
+    // REQ: UPS-007, OBS-015 (ADR-273) — what a node tells its health from its running router: the
+    // reason is for a router that has upstream groups and no upstream for unrouted queries (no
+    // `default`, no route that applies to every query); a router with no group (a node still waiting
+    // for its configuration), one with `default`, and one with such a route say nothing.
+    #[test]
+    fn obs_015_the_router_says_whether_unrouted_queries_have_an_upstream() {
+        assert!(!lacks_unrouted_upstream(
+            &telltale_upstream::Router::default()
+        ));
+        assert!(lacks_unrouted_upstream(&router_of("")));
+        assert!(!lacks_unrouted_upstream(&router_of(
+            "[[upstream_group]]\nname = \"default\"\nmembers = [\"a\"]\n"
+        )));
+        assert!(!lacks_unrouted_upstream(&router_of(
+            "[[route]]\nmatch_suffix = [\".\"]\nupstream_group = \"edge\"\n"
+        )));
+        assert!(lacks_unrouted_upstream(&router_of(
+            "[[route]]\nmatch_suffix = [\"home.arpa\"]\nupstream_group = \"edge\"\n"
+        )));
+    }
+
+    // REQ: OBS-015, OPS-010 (ADR-273, ADR-118) — in a cluster each node reports
+    // `no_default_upstream` from its own running configuration, once, labelled with its node (as
+    // `list_failing` is), the level is severe, and a node in maintenance is left out like for every
+    // node reason.
+    #[test]
+    fn obs_015_no_default_upstream_is_one_reason_per_node() {
+        use telltale_api::model::{ClusterNode, NodeMaintenance};
+        let view = |b_in_maintenance: bool| {
+            let node = |id: &str, site: &str| ClusterNode {
+                node_id: id.into(),
+                site: site.into(),
+                connected: true,
+                up: true,
+                ..ClusterNode::default()
+            };
+            let mut me = node("a1", "k8s");
+            me.this_node = true;
+            let mut pi = node("b2", "pi");
+            if b_in_maintenance {
+                pi.maintenance = Some(NodeMaintenance {
+                    until: "2026-10-09T14:00:00Z".into(),
+                    reason: "SD card swap".into(),
+                    by: "alice".into(),
+                    seconds_left: 600,
+                    ..NodeMaintenance::default()
+                });
+            }
+            ClusterView {
+                enabled: true,
+                cluster_id: None,
+                name: None,
+                this_node: Some("a1".into()),
+                newest_config_seq: 1,
+                healthy: true,
+                checks: Vec::new(),
+                nodes: vec![me, pi],
+                events: Vec::new(),
+                authority: None,
+                conflicts: Vec::new(),
+                failover: None,
+                source: None,
+                rollout: None,
+                host: None,
+            }
+        };
+        let ups = [up("quad9", &["edge"], "closed")];
+        let mut l = local(&ups, &[]);
+        l.unrouted_without_upstream = true;
+        let of = |site: &str| -> Vec<HealthReason> {
+            local_reasons(&l)
+                .into_iter()
+                .map(|mut r| {
+                    r.node = Some(site.to_owned());
+                    r
+                })
+                .collect()
+        };
+        let mut reasons = of("k8s");
+        reasons.extend(of("pi"));
+        let nodes = |h: &Health| -> Vec<Option<String>> {
+            h.reasons
+                .iter()
+                .filter(|r| r.code == "no_default_upstream")
+                .map(|r| r.node.clone())
+                .collect()
+        };
+        let h = cluster_health(
+            reasons.clone(),
+            2,
+            vec![],
+            &view(false),
+            vec![],
+            String::new(),
+        );
+        assert_eq!(nodes(&h), [Some("k8s".to_owned()), Some("pi".to_owned())]);
+        assert_eq!(h.reasons.len(), 2, "once for each node, nothing else");
+        assert_eq!(h.level, "severe");
+        let h = cluster_health(reasons, 2, vec![], &view(true), vec![], String::new());
+        assert_eq!(nodes(&h), [Some("k8s".to_owned())]);
+        assert_eq!(h.level, "severe");
+        assert_eq!(h.maintenance.len(), 1);
     }
 
     // REQ: UPS-013, OBS-015 (ADR-264) — a group whose regular members are all benched while a

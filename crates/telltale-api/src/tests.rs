@@ -7508,6 +7508,58 @@ async fn api_016_the_default_upstream_group_needs_an_approved_plan() {
     assert_eq!(backend.writes().len(), 4);
 }
 
+/// REQ: UPS-007, API-016 (ADR-273, ADR-271) — the REST DELETE of the upstream group `default` is
+/// refused, a dry run too, so the tool `plan_remove_upstream_group` comes back as no plan with the
+/// backend's own sentence and nothing is stored, for the name with spaces around it as well. The
+/// backend here is the one that refuses; the request reaches it when the tool's own rule for that
+/// name (ADR-271) lets it through, as for any name.
+#[tokio::test]
+async fn ups_007_a_removal_plan_for_default_is_no_plan_with_the_backends_text() {
+    let backend = Arc::new(RemoveBackend::new());
+    let app = app_over(Arc::clone(&backend) as Shared);
+    let who = agent_token(&app, "tidy", &["config:write:upstreams"]).await;
+    let sentence = "the upstream group `default` takes the queries no route matches, so it can't be removed: change its members instead";
+    backend.refusing(crate::problem::Code::InvalidConfig, sentence);
+    // Without the tool's own rule satisfied, it answers first (the backend isn't asked): no plan either.
+    let v = mcp_call(
+        &app,
+        &who,
+        "plan_remove_upstream_group",
+        remove_args("name", "default"),
+    )
+    .await;
+    assert_eq!(v["result"]["isError"], true, "{v}");
+    assert!(
+        plans_of(&app, &who).await.is_empty(),
+        "the tool's own answer stores no plan"
+    );
+    assert!(backend.writes().is_empty(), "{:?}", backend.writes());
+    // Where the tool's own rule lets the request through, the backend's sentence is the answer.
+    app.auth.agents().set_require_approval(true);
+    for name in ["default", "  default  "] {
+        let v = mcp_call(
+            &app,
+            &who,
+            "plan_remove_upstream_group",
+            remove_args("name", name),
+        )
+        .await;
+        assert_eq!(v["result"]["isError"], true, "{name:?}: {v}");
+        let said = &v["result"]["structuredContent"];
+        assert_eq!(said["planned"], false, "{name:?}: {v}");
+        assert_eq!(said["error"]["detail"], sentence, "{name:?}: {v}");
+    }
+    assert!(
+        plans_of(&app, &who).await.is_empty(),
+        "a refused dry run stores no plan"
+    );
+    assert!(
+        backend.writes().iter().all(|w| w.dry_run),
+        "{:?}",
+        backend.writes()
+    );
+}
+
 /// REQ: API-016, AGT-007 (ADR-271) — a remove plan made before the configuration changed is
 /// refused at apply (412), the plan is `stale` and the answer says to make it again.
 #[tokio::test]

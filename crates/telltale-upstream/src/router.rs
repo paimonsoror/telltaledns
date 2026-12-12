@@ -609,6 +609,20 @@ impl Router {
         })
     }
 
+    /// REQ: UPS-007, OBS-015 (ADR-273) — whether every query has an upstream group to go to: the
+    /// group `default` exists (it takes what no route matches), or one route applies to every
+    /// query type, every client group and every name (no `match_qtype`, no `match_group`, and no
+    /// `match_suffix` or the root `.`). A route for some types, clients or suffixes leaves the
+    /// rest to `default`. Read when health is read; [`Router::select`] is the query path.
+    pub fn unrouted_has_upstream(&self) -> bool {
+        self.default.is_some()
+            || self.routes.iter().any(|r| {
+                r.qtypes.is_empty()
+                    && r.client_groups.is_empty()
+                    && (r.suffixes.is_empty() || r.suffixes.iter().any(NameBuf::is_root))
+            })
+    }
+
     pub fn group(&self, name: &str) -> Option<&Arc<Group>> {
         self.by_name.get(name).map(|&i| &self.groups[i])
     }
@@ -761,6 +775,125 @@ members = ["plain", "tagged"]
             .map_err(|e| format!("{e:?}"))
             .unwrap()
             .config
+    }
+
+    /// REQ: UPS-007, OBS-015 (ADR-273) — a query no route matches has an upstream when the group
+    /// `default` exists, or one route applies to every query type, every client group and every
+    /// name (no type, no client group, no suffix or the root `.`). A route for some types, some
+    /// clients or some suffixes, and a client group's own upstream group, do not count. Each case
+    /// is also asked of `select`: the answer is "yes" exactly when every one of the sample queries
+    /// is sent somewhere.
+    #[test]
+    #[allow(clippy::too_many_lines)] // one table of cases
+    fn ups_007_an_unrouted_query_has_an_upstream_with_default_or_a_catch_all_route() {
+        let build = |default: bool, extra: &str| {
+            let default = if default {
+                "[[upstream_group]]\nname = \"default\"\nmembers = [\"a\"]\n"
+            } else {
+                ""
+            };
+            let toml = format!(
+                "[[upstream]]\nname = \"a\"\nurl = \"udp://192.0.2.1:53\"\n\
+                 [[upstream_group]]\nname = \"other\"\nmembers = [\"a\"]\n\
+                 [[group]]\nname = \"kids\"\n{default}{extra}"
+            );
+            let cfg = telltale_config::Loader::new()
+                .toml_str("t.toml", toml)
+                .env(Vec::<(String, String)>::new())
+                .load()
+                .map_err(|e| format!("{e:?}"))
+                .unwrap()
+                .config;
+            Router::from_config(&cfg).unwrap()
+        };
+        let route = |fields: &str| format!("[[route]]\n{fields}upstream_group = \"other\"\n");
+        let cases: [(&str, bool, String, bool); 12] = [
+            ("default, no routes", true, String::new(), true),
+            ("no default, no routes", false, String::new(), false),
+            (
+                "a suffix route",
+                false,
+                route("match_suffix = [\"home.arpa\"]\n"),
+                false,
+            ),
+            (
+                "a type-only route",
+                false,
+                route("match_qtype = [\"PTR\"]\n"),
+                false,
+            ),
+            (
+                "a group-only route",
+                false,
+                route("match_group = [\"kids\"]\n"),
+                false,
+            ),
+            (
+                "a root-suffix route",
+                false,
+                route("match_suffix = [\".\"]\n"),
+                true,
+            ),
+            (
+                "the root among other suffixes",
+                false,
+                route("match_suffix = [\"home.arpa\", \".\"]\n"),
+                true,
+            ),
+            (
+                "the root, for one type only",
+                false,
+                route("match_suffix = [\".\"]\nmatch_qtype = [\"A\"]\n"),
+                false,
+            ),
+            (
+                "the root, for one client group only",
+                false,
+                route("match_suffix = [\".\"]\nmatch_group = [\"kids\"]\n"),
+                false,
+            ),
+            (
+                "a client group's own upstream group",
+                false,
+                "[[group]]\nname = \"teens\"\nupstreams = \"other\"\n".to_owned(),
+                false,
+            ),
+            (
+                "a catch-all route and default",
+                true,
+                route("match_suffix = [\".\"]\n"),
+                true,
+            ),
+            (
+                "a suffix route and default",
+                true,
+                route("match_suffix = [\"home.arpa\"]\n"),
+                true,
+            ),
+        ];
+        let ask = |name: &str, qtype: u16| Question {
+            name: NameBuf::from_presentation(name).unwrap(),
+            qtype,
+            qclass: 1,
+            dnssec_ok: false,
+            checking_disabled: false,
+            client_subnet: 0,
+        };
+        let samples = [
+            ask("www.example.com", rtype::A),
+            ask("1.0.168.192.in-addr.arpa", rtype::PTR),
+            ask("host.home.arpa", rtype::AAAA),
+        ];
+        for (what, default, extra, want) in cases {
+            let router = build(default, &extra);
+            assert_eq!(router.unrouted_has_upstream(), want, "{what}");
+            let all_sent = samples
+                .iter()
+                .all(|q| router.select(q, &[] as &[&str]).is_some());
+            assert_eq!(all_sent, want, "{what}: select agrees on the samples");
+        }
+        // No upstream group at all: nothing for the query, and no claim of an upstream.
+        assert!(!Router::default().unrouted_has_upstream());
     }
 
     /// REQ: UPS-007, OPS-009 (ADR-204) — for two configurations that differ only in `[[group]]`,

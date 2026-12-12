@@ -3828,3 +3828,415 @@ async fn obs_038_a_mute_written_with_an_expiry_that_does_not_exist_is_refused() 
         .unwrap();
     assert_eq!(n.stored(crate::managed::ANOMALY_MUTE), ["leap", "open"]);
 }
+
+/// An upstream group `default` that only a config file defines, an `edge` group, and no route
+/// that names either.
+const PLAIN_DEFAULT: &str = r#"
+[[upstream]]
+name = "a"
+url = "udp://9.9.9.9"
+
+[[upstream]]
+name = "b"
+url = "udp://1.1.1.1"
+
+[[upstream_group]]
+name = "default"
+members = ["a"]
+
+[[upstream_group]]
+name = "edge"
+members = ["b"]
+"#;
+
+/// The same, with no `default` in the files.
+const WITHOUT_DEFAULT: &str = r#"
+[[upstream]]
+name = "a"
+url = "udp://9.9.9.9"
+
+[[upstream]]
+name = "b"
+url = "udp://1.1.1.1"
+
+[[upstream_group]]
+name = "edge"
+members = ["b"]
+"#;
+
+/// A version a promoted primary inherits, with a `default` and nothing that names it.
+const INHERITED_PLAIN: &str = r#"
+[[upstream]]
+name = "cloudflare"
+url = "udp://192.0.2.53:53"
+
+[[upstream_group]]
+name = "default"
+members = ["cloudflare"]
+"#;
+
+/// The sentence the refusal gives (REQ: UPS-007, API-002, ADR-273), which names what to do.
+fn is_the_default_refusal(e: &Problem) -> bool {
+    let s = said(e);
+    e.status == 422
+        && s.contains("upstream group `default` takes the queries no route matches")
+        && s.contains("can't be removed")
+        && s.contains("change its members instead")
+        && s.contains("Edit the group's members")
+}
+
+/// REQ: UPS-007, API-002 (ADR-273, ADR-069) — the upstream group `default` takes the queries no
+/// route matches, so a DELETE of it is refused, a dry run (a plan) as much as the write, whether
+/// it would hide the config file's group or remove one the API made, and nothing is stored.
+/// Reverting an override of the file's `default` is not a removal and works (the file's group
+/// stays); another group is removed as before; editing the members works.
+#[tokio::test]
+async fn ups_007_the_default_upstream_group_cannot_be_removed() {
+    let n = Node::standalone(config(PLAIN_DEFAULT));
+    let version = n.version();
+    let in_effect = |n: &Node| {
+        n.running()
+            .upstream_group
+            .iter()
+            .any(|g| g.name.as_str() == "default")
+    };
+
+    // The file's group: the dry run and the write are refused, nothing is stored.
+    let e = dry(&n, ManagedKind::UpstreamGroup, "default", None)
+        .await
+        .unwrap_err();
+    assert!(is_the_default_refusal(&e), "dry run: {e:?}");
+    let e = n
+        .write(ManagedKind::UpstreamGroup, "default", None)
+        .await
+        .unwrap_err();
+    assert!(is_the_default_refusal(&e), "write: {e:?}");
+    assert_eq!(n.version(), version, "nothing is stored");
+    assert_eq!(n.stored("upstream_group"), Vec::<String>::new());
+    assert!(in_effect(&n));
+    assert_eq!(
+        source_of(&n, "upstream_group", "default").as_deref(),
+        Some("file")
+    );
+
+    // An override of it: removing the override is not removing the group.
+    n.write(
+        ManagedKind::UpstreamGroup,
+        "default",
+        Some(json!({ "members": ["a", "b"] })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        source_of(&n, "upstream_group", "default").as_deref(),
+        Some("override")
+    );
+    let c = dry(&n, ManagedKind::UpstreamGroup, "default", None)
+        .await
+        .unwrap();
+    assert!(c.before.is_some() && c.after.is_some(), "{c:?}");
+    n.write(ManagedKind::UpstreamGroup, "default", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        source_of(&n, "upstream_group", "default").as_deref(),
+        Some("file"),
+        "the file's group is back"
+    );
+    assert!(in_effect(&n));
+    // ... and once it is the file's again, it is refused again.
+    let e = n
+        .write(ManagedKind::UpstreamGroup, "default", None)
+        .await
+        .unwrap_err();
+    assert!(is_the_default_refusal(&e), "after the revert: {e:?}");
+
+    // Another group of the file is removed (hidden) as before, and a name nobody defines is not found.
+    let c = dry(&n, ManagedKind::UpstreamGroup, "edge", None)
+        .await
+        .unwrap();
+    assert!(c.before.is_some() && c.after.is_none(), "{c:?}");
+    let e = dry(&n, ManagedKind::UpstreamGroup, "ghost", None)
+        .await
+        .unwrap_err();
+    assert!(said(&e).contains("no `ghost`"), "{}", said(&e));
+
+    // Its members are changed with a write, as before.
+    n.write(
+        ManagedKind::UpstreamGroup,
+        "default",
+        Some(json!({ "members": ["b"] })),
+    )
+    .await
+    .unwrap();
+    let members: Vec<String> = n
+        .running()
+        .upstream_group
+        .iter()
+        .find(|g| g.name.as_str() == "default")
+        .map(|g| g.members.iter().map(ToString::to_string).collect())
+        .unwrap_or_default();
+    assert_eq!(members, ["b"]);
+}
+
+/// REQ: UPS-007, API-002 (ADR-273) — a `default` the API made (the files have none) is refused the
+/// same way, dry run and write; a hiding left over for a `default` nothing defines any more is not
+/// a group and goes as it did (the removal of the marker).
+#[tokio::test]
+async fn ups_007_a_default_group_made_through_the_api_cannot_be_removed() {
+    let n = Node::standalone(config(WITHOUT_DEFAULT));
+    n.write(
+        ManagedKind::UpstreamGroup,
+        "default",
+        Some(json!({ "members": ["a"] })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        source_of(&n, "upstream_group", "default").as_deref(),
+        Some("added")
+    );
+    let version = n.version();
+    let e = dry(&n, ManagedKind::UpstreamGroup, "default", None)
+        .await
+        .unwrap_err();
+    assert!(is_the_default_refusal(&e), "dry run: {e:?}");
+    let e = n
+        .write(ManagedKind::UpstreamGroup, "default", None)
+        .await
+        .unwrap_err();
+    assert!(is_the_default_refusal(&e), "write: {e:?}");
+    assert_eq!(n.version(), version, "nothing is stored");
+    assert_eq!(
+        source_of(&n, "upstream_group", "default").as_deref(),
+        Some("added")
+    );
+
+    // A group made through the API with another name is deleted, as before.
+    n.write(
+        ManagedKind::UpstreamGroup,
+        "mine",
+        Some(json!({ "members": ["a"] })),
+    )
+    .await
+    .unwrap();
+    n.write(ManagedKind::UpstreamGroup, "mine", None)
+        .await
+        .unwrap();
+    assert_eq!(source_of(&n, "upstream_group", "mine"), None);
+
+    // A marker that hides a `default` no file defines: nothing to keep, it is removed.
+    let n = Node::standalone(config(WITHOUT_DEFAULT));
+    n.store("upstream_group", "default", &json!({ "hidden": true }));
+    assert_eq!(n.stored("upstream_group"), ["default"]);
+    n.write(ManagedKind::UpstreamGroup, "default", None)
+        .await
+        .unwrap();
+    assert!(n.stored("upstream_group").is_empty(), "the marker is gone");
+}
+
+/// REQ: UPS-007, API-002, CLU-003 (ADR-273, ADR-243) — on a primary promoted from replica, the
+/// `default` of the version it inherited is refused the same way (a DELETE would hide it), dry run
+/// and write, and nothing is stored.
+#[tokio::test]
+async fn ups_007_the_default_group_a_promoted_primary_inherits_cannot_be_removed() {
+    let n = Node::promoted(config(OWN), &config(INHERITED_PLAIN));
+    assert!(
+        n.running()
+            .upstream_group
+            .iter()
+            .any(|g| g.name.as_str() == "default"),
+        "the inherited group is in effect"
+    );
+    let version = n.version();
+    let e = dry(&n, ManagedKind::UpstreamGroup, "default", None)
+        .await
+        .unwrap_err();
+    assert!(is_the_default_refusal(&e), "dry run: {e:?}");
+    let e = n
+        .write(ManagedKind::UpstreamGroup, "default", None)
+        .await
+        .unwrap_err();
+    assert!(is_the_default_refusal(&e), "write: {e:?}");
+    assert_eq!(n.version(), version, "nothing is stored");
+    assert_eq!(n.stored("upstream_group"), Vec::<String>::new());
+}
+
+/// REQ: UPS-007, API-002 (ADR-273) — what the rule leaves as it was: the members of `default` are
+/// edited with a write, a write that would leave it with no member is refused by the merged
+/// configuration, and so is removing the upstream that is its only member (the existing rule of
+/// every group).
+#[tokio::test]
+async fn ups_007_default_can_be_changed_but_never_left_without_a_member() {
+    let n = Node::standalone(config(PLAIN_DEFAULT));
+    let version = n.version();
+    let e = n
+        .write(
+            ManagedKind::UpstreamGroup,
+            "default",
+            Some(json!({ "members": [] })),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        said(&e).contains("at least one upstream"),
+        "no member: {}",
+        said(&e)
+    );
+    let e = n.write(ManagedKind::Upstream, "a", None).await.unwrap_err();
+    assert!(
+        said(&e).contains("only upstream in upstream group `default`"),
+        "{}",
+        said(&e)
+    );
+    assert_eq!(n.version(), version, "nothing was stored");
+    // Its strategy is changed like any group's.
+    n.write(
+        ManagedKind::UpstreamGroup,
+        "default",
+        Some(json!({ "members": ["a", "b"], "strategy": "fastest" })),
+    )
+    .await
+    .unwrap();
+    let run = n.running();
+    let g = run
+        .upstream_group
+        .iter()
+        .find(|g| g.name.as_str() == "default")
+        .unwrap();
+    assert_eq!(g.members.len(), 2);
+}
+
+/// An upstream group `default` that its config file keeps on this node only.
+const NODE_ONLY_DEFAULT: &str = r#"
+[[upstream]]
+name = "a"
+url = "udp://9.9.9.9"
+
+[[upstream_group]]
+name = "default"
+members = ["a"]
+node_only = true
+"#;
+
+/// The sentence the node-only refusal gives (REQ: UPS-007, API-002, ADR-273), with its hint.
+fn is_the_node_only_refusal(e: &Problem) -> bool {
+    let s = said(e);
+    e.status == 422
+        && s.contains("upstream group `default` takes the queries no route matches on every node")
+        && s.contains("can't be kept on one node only")
+        && s.contains("Leave `node_only` off for `default`.")
+}
+
+/// REQ: UPS-007, API-002 (ADR-273, CLU-006) — a shared `default` is not kept on one node only: a
+/// write of it with `node_only` is refused, a dry run as much as the write, and nothing is stored.
+/// Editing its members, writing another group with `node_only` and a `default` the config file
+/// itself keeps on one node all work as before.
+#[tokio::test]
+async fn ups_007_a_shared_default_is_not_kept_on_one_node_only() {
+    let n = Node::standalone(config(PLAIN_DEFAULT));
+    let version = n.version();
+    let node_only = || Some(json!({ "members": ["a"], "node_only": true }));
+    let e = dry(&n, ManagedKind::UpstreamGroup, "default", node_only())
+        .await
+        .unwrap_err();
+    assert!(is_the_node_only_refusal(&e), "dry run: {e:?}");
+    let e = n
+        .write(ManagedKind::UpstreamGroup, "default", node_only())
+        .await
+        .unwrap_err();
+    assert!(is_the_node_only_refusal(&e), "write: {e:?}");
+    assert_eq!(n.version(), version, "nothing is stored");
+    assert_eq!(n.stored("upstream_group"), Vec::<String>::new());
+
+    // The same after an override of it, and for a `default` the API made.
+    n.write(
+        ManagedKind::UpstreamGroup,
+        "default",
+        Some(json!({ "members": ["a", "b"] })),
+    )
+    .await
+    .unwrap();
+    let e = n
+        .write(ManagedKind::UpstreamGroup, "default", node_only())
+        .await
+        .unwrap_err();
+    assert!(is_the_node_only_refusal(&e), "override: {e:?}");
+    let m = Node::standalone(config(WITHOUT_DEFAULT));
+    m.write(
+        ManagedKind::UpstreamGroup,
+        "default",
+        Some(json!({ "members": ["a"] })),
+    )
+    .await
+    .unwrap();
+    let e = m
+        .write(ManagedKind::UpstreamGroup, "default", node_only())
+        .await
+        .unwrap_err();
+    assert!(is_the_node_only_refusal(&e), "made through the API: {e:?}");
+
+    // What stays as it was: a plain edit of the members, `node_only: false`, and another group
+    // kept on one node.
+    n.write(
+        ManagedKind::UpstreamGroup,
+        "default",
+        Some(json!({ "members": ["b"], "node_only": false })),
+    )
+    .await
+    .unwrap();
+    n.write(
+        ManagedKind::UpstreamGroup,
+        "edge",
+        Some(json!({ "members": ["b"], "node_only": true })),
+    )
+    .await
+    .unwrap();
+    let run = n.running();
+    let by_name = |name: &str| run.upstream_group.iter().find(|g| g.name.as_str() == name);
+    assert_eq!(by_name("default").map(|g| g.node_only), Some(false));
+    assert_eq!(by_name("edge").map(|g| g.node_only), Some(true));
+}
+
+/// REQ: UPS-007, API-002 (ADR-273, CLU-006) — a `default` the config file itself keeps on one node
+/// (no shared one before the write) is edited as before, with `node_only` or without, and an
+/// override of it is reverted as before.
+#[tokio::test]
+async fn ups_007_a_default_the_file_keeps_on_one_node_is_edited_as_before() {
+    let n = Node::standalone(config(NODE_ONLY_DEFAULT));
+    n.write(
+        ManagedKind::UpstreamGroup,
+        "default",
+        Some(json!({ "members": ["a"], "node_only": true })),
+    )
+    .await
+    .unwrap();
+    n.write(ManagedKind::UpstreamGroup, "default", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        source_of(&n, "upstream_group", "default").as_deref(),
+        Some("file")
+    );
+    // Shared by an override, then back to the file's node-only group.
+    n.write(
+        ManagedKind::UpstreamGroup,
+        "default",
+        Some(json!({ "members": ["a"] })),
+    )
+    .await
+    .unwrap();
+    n.write(ManagedKind::UpstreamGroup, "default", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        source_of(&n, "upstream_group", "default").as_deref(),
+        Some("file")
+    );
+    let run = n.running();
+    let default = run
+        .upstream_group
+        .iter()
+        .find(|g| g.name.as_str() == "default");
+    assert_eq!(default.map(|g| g.node_only), Some(true));
+}

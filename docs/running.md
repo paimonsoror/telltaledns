@@ -1358,7 +1358,10 @@ upstreams = "privacy"
 - **Caching is per upstream group.** An answer one group got from its resolver is never served
   to a group that uses another, so a family resolver's answers stay with the family group.
 - **Removing an upstream group** that a group (or a route) still uses is refused; pick other
-  upstream servers for that group first.
+  upstream servers for that group first. The group `default` takes the queries no route matches,
+  so it can't be removed through the API, and a shared one can't be switched to `node_only`:
+  change its members instead. With no `default` and no route that applies to every query, the
+  health level is severe.
 - **Changes apply on reload** (`SIGHUP`, the UI, or the cluster's next version): a group's
   `upstreams` or `priority`, a new group with its own `upstreams`, or a renamed one. The
   upstream servers keep their health and open connections (unless the same change edits

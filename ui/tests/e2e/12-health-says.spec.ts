@@ -22,6 +22,7 @@ const REASONS: [string, Record<string, number | string>, string][] = [
   ['disk_full', { pct: 93.4 }, 'The data disk is 93.4% full'],
   ['upstream_group_down', { group: 'default', upstreams: 'quad-one, fast-two' }, 'No upstream of group default answers (quad-one, fast-two)'],
   ['group_on_backup', { group: 'default', backups: 'dot-one', upstreams: 'quad-one, fast-two' }, 'Group default is running on its backup (dot-one): every regular member is benched (quad-one, fast-two)'],
+  ['no_default_upstream', {}, 'No upstream is left for the queries no route matches'],
   ['upstream_down', { upstream: 'quad-one', state: 'open' }, 'Upstream quad-one is benched: its circuit breaker is open'],
   ['upstream_down', { upstream: 'quad-one', state: 'half_open' }, 'Upstream quad-one is being probed after failures'],
   ['not_serving', { cause: 'not_bound' }, "Its listeners aren't bound, or it is shutting down"],

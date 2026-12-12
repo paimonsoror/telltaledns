@@ -3299,6 +3299,10 @@ impl Backend for ApiBackend {
             kubernetes_missing_s: self.src.pipeline.kube.missing_s(crate::kubernetes::now_s()),
             // REQ: OBS-040 (ADR-225) — its history store failing.
             history: crate::rollup_errors::unavailable_now(),
+            // REQ: UPS-007, OBS-015 (ADR-273) — no upstream for the queries no route matches.
+            unrouted_without_upstream: crate::health::lacks_unrouted_upstream(
+                &self.src.pipeline.current().router,
+            ),
         });
         // REQ: FLT-005, CLU-002 (ADR-220) — its groups follow another site than `[cluster] site` says.
         reasons.extend(crate::site_scope::reasons(
@@ -7097,9 +7101,24 @@ fn upstream_cascade(
     Ok((also, groups))
 }
 
+/// REQ: UPS-007 (ADR-273) — whether `cfg` has an upstream group `default` that the cluster shares
+/// (one marked `node_only` stays on its node).
+fn has_shared_default(cfg: &telltale_config::Config) -> bool {
+    use crate::managed::Named;
+    cfg.upstream_group
+        .iter()
+        .any(|g| g.name() == "default" && !g.node_only)
+}
+
 /// REQ: UPS-007 (T9.25) — an upstream group a client group or a route still sends questions to
 /// can't be removed (sending them to `default` instead could quietly drop, say, a family
 /// resolver). Reverting an override of the files' entry keeps the group, so that's fine.
+///
+/// REQ: UPS-007, API-002 (ADR-273) — the group `default` takes the queries no route matches, so a
+/// removal of it is refused, a dry run too, whether it would hide the files' (or the cluster
+/// version's) group or delete one the API made. The merged configuration already refuses a group
+/// with no member; this is the group itself. A name no configuration has (a hiding left over) is
+/// nothing to keep.
 fn upstream_group_in_use(
     name: &str,
     file: &telltale_config::Config,
@@ -7111,6 +7130,13 @@ fn upstream_group_in_use(
         && file.upstream_group.iter().any(|g| g.name() == name)
     {
         return Ok(());
+    }
+    if name == "default" && before_cfg.upstream_group.iter().any(|g| g.name() == name) {
+        return Err(Problem::new(
+            Code::InvalidConfig,
+            "the upstream group `default` takes the queries no route matches, so it can't be removed: change its members instead",
+        )
+        .hint("Edit the group's members (Upstream groups → Edit), or its strategy."));
     }
     let groups: Vec<_> = before_cfg
         .group
@@ -7685,6 +7711,20 @@ fn plan_override(
             };
             Problem::new(Code::InvalidConfig, errs.join("; "))
         })?;
+    // REQ: UPS-007, API-002 (ADR-273) — a shared `default` is not kept on one node only. A `default`
+    // the config file itself keeps on one node (none shared before the write) is edited as before,
+    // and a DELETE that reverts to the files' entry is not a write of one.
+    if w.kind == ManagedKind::UpstreamGroup
+        && w.body.is_some()
+        && has_shared_default(before_cfg)
+        && !has_shared_default(&merged)
+    {
+        return Err(Problem::new(
+            Code::InvalidConfig,
+            "the upstream group `default` takes the queries no route matches on every node, so it can't be kept on one node only",
+        )
+        .hint("Leave `node_only` off for `default`."));
+    }
     let after = match w.kind {
         ManagedKind::Upstream => named_json(&merged.upstream, &name),
         ManagedKind::UpstreamGroup => named_json(&merged.upstream_group, &name),
@@ -9096,6 +9136,61 @@ upstreams = "family"
             .upstream_groups
             .push(("family".into(), crate::managed::Ovr::Set(g.clone())));
         assert!(upstream_group_in_use("family", &c, &overridden, &c).is_ok());
+    }
+
+    /// REQ: UPS-007, API-002 (ADR-273) — the group `default` takes the queries no route matches:
+    /// it can't be removed while it is in effect, whether or not a route or a client group names
+    /// it; reverting an override of the files' entry keeps it, and a name no configuration has
+    /// (a hiding left over) is not a group to keep.
+    #[test]
+    fn ups_007_default_upstream_group_is_not_removed() {
+        let c = cfg(r#"[[upstream]]
+name = "a"
+url = "udp://127.0.0.1:9"
+[[upstream_group]]
+name = "default"
+members = ["a"]
+[[upstream_group]]
+name = "spare"
+members = ["a"]
+"#);
+        let none = crate::managed::Entries::default();
+        let err = upstream_group_in_use("default", &c, &none, &c).unwrap_err();
+        assert_eq!(err.status, 422);
+        let text = format!("{} | {:?}", err.detail, err.hint);
+        assert!(
+            text.contains("upstream group `default` takes the queries no route matches")
+                && text.contains("can't be removed")
+                && text.contains("change its members instead")
+                && text.contains("Edit the group's members"),
+            "{text}"
+        );
+        assert!(upstream_group_in_use("spare", &c, &none, &c).is_ok());
+        // An entry the API made, in effect, with the files having none.
+        let without = cfg(r#"[[upstream]]
+name = "a"
+url = "udp://127.0.0.1:9"
+[[upstream_group]]
+name = "spare"
+members = ["a"]
+"#);
+        let mut made = crate::managed::Entries::default();
+        let g = c
+            .upstream_group
+            .iter()
+            .find(|g| g.name.as_str() == "default")
+            .unwrap();
+        made.upstream_groups
+            .push(("default".into(), crate::managed::Ovr::Set(g.clone())));
+        assert!(upstream_group_in_use("default", &without, &made, &c).is_err());
+        // Reverting an override of the files' `default` keeps the group.
+        assert!(upstream_group_in_use("default", &c, &made, &c).is_ok());
+        // A hiding left over, with no `default` in effect: nothing to keep.
+        let mut hidden = crate::managed::Entries::default();
+        hidden
+            .upstream_groups
+            .push(("default".into(), crate::managed::Ovr::Hidden));
+        assert!(upstream_group_in_use("default", &without, &hidden, &without).is_ok());
     }
 }
 

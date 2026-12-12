@@ -2179,6 +2179,30 @@ test('api_002 upstreams and lists can be added, overridden, and reverted', async
   expect(await overrides()).toEqual([]);
 });
 
+// REQ: UPS-007, API-002 (ADR-273) — Remove on the group `default` shows the API's refusal, with its
+// hint, and the row stays (the server keeps the group, so later tests are not affected).
+test('ups_007 the Upstreams page shows why the group default is not removed', async () => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/#/upstreams');
+  const groups = page.getByTestId('editor-upstream_group');
+  const row = groups.getByTestId('entry-row').filter({ hasText: 'default' });
+  await expect(row).toContainText('config file');
+  expectedRefusal = /status of 422/;
+  try {
+    await row.getByRole('button', { name: 'Remove' }).click();
+    const note = groups.getByRole('alert');
+    await expect(note).toContainText('the upstream group `default` takes the queries no route matches');
+    await expect(note).toContainText("can't be removed");
+    await expect(note).toContainText('change its members instead');
+    await expect(note).toContainText("Edit the group's members");
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText('config file');
+  } finally {
+    // The refusal is on the page, so its console message (which comes before it) is in.
+    expectedRefusal = null;
+  }
+});
+
 // REQ: AGT-012 (T8.6) — the Analyze page runs vqlog: a top list linked to the query log, a cost
 // estimate without scanning, and a mistake shown with its hint.
 test('agt_012 analyze page', async () => {

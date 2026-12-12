@@ -302,9 +302,16 @@ pub fn assemble(i: Inputs) -> HealthOverview {
     nodes.truncate(MAX_NODES);
 
     let (upstreams, mut upstreams_signal) = upstream_rows(&parts, n, full);
+    // REQ: UPS-007, OBS-015 (ADR-273) — `no_default_upstream` is about whether upstreams serve the
+    // queries no route matches, so it is the upstreams signal's, with the other upstream codes.
     upstreams_signal.level = worst(
         reasons,
-        &["upstream_down", "upstream_group_down", "group_on_backup"],
+        &[
+            "upstream_down",
+            "upstream_group_down",
+            "group_on_backup",
+            "no_default_upstream",
+        ],
     )
     .into();
 

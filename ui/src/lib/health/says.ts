@@ -53,6 +53,8 @@ const REASONS: Table = {
     has(p, 'group', 'backups', 'upstreams')
       ? t('Group {group} is running on its backup ({backups}): every regular member is benched ({upstreams})', { group: s(p.group), backups: s(p.backups), upstreams: s(p.upstreams) })
       : undefined,
+  // REQ: UPS-007, OBS-015, OBS-040 (ADR-273) — no group `default` and no route that applies to every query: the queries no route matches have no upstream.
+  no_default_upstream: () => t('No upstream is left for the queries no route matches'),
   upstream_down: (p) => {
     if (!has(p, 'upstream', 'state')) return undefined;
     if (p.state === 'open') return t('Upstream {upstream} is benched: its circuit breaker is open', { upstream: s(p.upstream) });

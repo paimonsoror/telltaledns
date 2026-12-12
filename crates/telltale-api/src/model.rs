@@ -3260,7 +3260,10 @@ pub struct HealthReason {
     /// `degraded` or `severe`.
     pub level: String,
     /// Stable: `upstream_down`, `upstream_group_down`, `group_on_backup` (every regular member of
-    /// a group is benched and a backup answers: degraded), `not_serving`, `node_down`,
+    /// a group is benched and a backup answers: degraded), `no_default_upstream` (no upstream for
+    /// the queries no route matches: no group `default` and no route that applies to every query;
+    /// severe),
+    /// `not_serving`, `node_down`,
     /// `sync_lag`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,
     /// `slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,
     /// `rollout_stuck`, `kubernetes_stale`, `kubernetes_table_missing` (a resolver pod turned
