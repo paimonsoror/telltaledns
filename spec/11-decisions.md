@@ -5959,7 +5959,7 @@ REQ: API-014, API-002, AGT-004, CLU-003.
 
 REQ: NFR-001, OPS-001, API-014.
 
-## ADR-271 — Plans that remove an upstream, an upstream group, a list, a group or a forwarded domain, and where each entry comes from in `get_config` (Proposed)
+## ADR-271 — Plans that remove an upstream, an upstream group, a list, a group or a forwarded domain, and where each entry comes from in `get_config` (Accepted)
 
 **Context:** API-016, AGT-001, AGT-002, AGT-007, AGT-009, API-002, CLU-013; ADR-069, ADR-268; GitHub issue #201 (slice A). The MCP catalog (`spec/13`) can add or change an upstream, an upstream group, a list and a client group (`plan_update_upstreams`, `plan_add_list`, `plan_update_group`) and a forwarded domain (`plan_forward_domain`), but cannot remove any of them, although the REST API can: `DELETE /api/v1/upstreams/{name}`, `/upstream-groups/{name}`, `/lists/{name}`, `/groups/{name}` and `/forwards/{domain}`, each with `?dryRun=true`, `If-Match` and `Idempotency-Key`, each behind its own agent scope. `get_config` returns the section readers' rows, which do not say whether a name comes from a config file, was made through the API or UI, replaces a file's entry, or is a file's entry the API or UI left out; `GET /api/v1/config/entries` and the `telltale://config` resource already say so (`source`: `file`, `added`, `override`, `hidden`). A `DELETE` does one of four things by that source (ADR-069), and the dry run's sentence for it was the same for all four, and for a list said that its blocks stop even when the delete put the config file's list back. There is no REST resource for `[[route]]`; the API's only routes are forwarded domains.
 
@@ -5983,7 +5983,7 @@ REQ: NFR-001, OPS-001, API-014.
 
 REQ: API-016, AGT-001, AGT-002, AGT-007, AGT-009, API-002, CLU-013.
 
-## ADR-272 — An RFC 3339 time has to exist: one checked reader for the configuration and the API, and an end time that does not exist counts as ended (Proposed)
+## ADR-272 — An RFC 3339 time has to exist: one checked reader for the configuration and the API, and an end time that does not exist counts as ended (Accepted)
 
 **Context:** FLT-005, OBS-033, OBS-038, CLU-003, GitHub issue #200 (item 1). Two hand-written readers of RFC 3339 times lived in the code: `telltale_config::parse_rfc3339` (a quick rule's and an anomaly mute's `expires`, the settings import, the rule list) and the API's `time.rs` (every `from`, `to`, `until`, cursor and annotation time, the timeline, the command line). Both checked the day only as 1 to 31 whatever the month, and read the UTC offset's hours and minutes unchecked, so `2026-02-31` was 3 March, `2025-02-29` was 1 March, and `+99:99` was a shift of 100 hours. The reporter saw the API side (a range for a mistyped date answers a different range, without an error). The configuration side decides when a quick allow or block rule stops applying: a rule that says `2026-02-31` ended days after the date its author typed. The API's copy also let any character stand where a colon belongs in the time (`21x30x00`), which the configuration's copy refused.
 
