@@ -6965,6 +6965,33 @@ fn with_cascade(impact: String, groups: &[String]) -> String {
     )
 }
 
+/// REQ: API-016, API-002 (ADR-271, ADR-069) — which of the four things a DELETE of an entry did,
+/// in one sentence after the impact: what the API or UI stored is deleted (`after` is empty); an
+/// override is removed and the config file's entry applies again (`before` and `after`); an entry
+/// only the files define is hidden and the files are not changed (`hidden`); a hidden entry is
+/// brought back (`after` without a `before`). The same removal planned twice undoes itself, so the
+/// plan says which of them it is.
+fn with_remove_effect(impact: &str, hidden: bool, had_before: bool, has_after: bool) -> String {
+    let effect = match (hidden, had_before, has_after) {
+        (true, ..) => {
+            "The config file is not changed: the entry is hidden for the whole cluster, and removing it again brings it back."
+        }
+        // Nothing takes its place: an entry made through the API or UI is deleted, and so is a
+        // marker that hides a name no config file defines any more. The sentence claims only what
+        // both have in common.
+        (false, _, false) => "What was stored through the API or UI under this name is removed.",
+        (false, true, true) => {
+            "The change made through the API or UI is removed: the config file's definition applies again."
+        }
+        (false, false, true) => "It was hidden: the config file's definition applies again.",
+    };
+    if impact.is_empty() {
+        effect.to_owned()
+    } else {
+        format!("{impact} {effect}")
+    }
+}
+
 /// REQ: UPS-013, CLU-010 (ADR-264) — whether the group `name` goes to the other nodes with a
 /// `backup` (a node-only group stays on this node, so an older node never reads it).
 fn shares_backup(groups: &[telltale_config::UpstreamGroup], name: &str) -> bool {
@@ -7672,8 +7699,20 @@ fn plan_override(
     {
         warnings.push(n);
     }
-    let (recent_queries, impact) = managed_impact(src, w.kind, &name, w.body.is_some());
+    // REQ: API-016 (ADR-271) — the sentence follows the result: a DELETE that puts the files' entry
+    // back (an override reverted, a hidden entry brought back) is a setting, not a removal.
+    let (recent_queries, impact) = managed_impact(src, w.kind, &name, after.is_some());
     let impact = with_cascade(impact, &also_groups);
+    let impact = if w.body.is_none() {
+        with_remove_effect(
+            &impact,
+            body.as_deref() == Some(crate::managed::HIDDEN),
+            before.is_some(),
+            after.is_some(),
+        )
+    } else {
+        impact
+    };
     Ok(ManagedPlan {
         name,
         before,

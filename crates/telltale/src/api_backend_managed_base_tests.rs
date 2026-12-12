@@ -3392,3 +3392,267 @@ async fn api_002_deleting_an_upstream_removes_it_from_backups() {
     );
     assert_eq!(members("edge"), Some(vec!["a".to_owned()]));
 }
+
+/// A list, an upstream group and a client group the config file defines, to be removed.
+const REMOVABLE: &str = r#"
+[[upstream]]
+name = "a"
+url = "udp://9.9.9.9"
+
+[[upstream]]
+name = "b"
+url = "udp://1.1.1.1"
+
+[[upstream_group]]
+name = "default"
+members = ["a"]
+
+[[upstream_group]]
+name = "edge"
+members = ["a"]
+
+[[list]]
+name = "filelist"
+rules = ["ads.example"]
+
+[[group]]
+name = "kids"
+networks = ["10.1.0.0/24"]
+"#;
+
+/// A dry run of a write, as an agent's plan makes one.
+async fn dry(
+    n: &Node,
+    kind: ManagedKind,
+    name: &str,
+    body: Option<serde_json::Value>,
+) -> Result<ConfigChange, Problem> {
+    n.api
+        .write_managed(ManagedWrite {
+            kind,
+            name: name.to_owned(),
+            body,
+            dry_run: true,
+            expect: None,
+            by: "tests".to_owned(),
+            simulate: None,
+            by_admin: true,
+        })
+        .await
+}
+
+/// Where `config/entries` says `name` of `kind` comes from now.
+fn source_of(n: &Node, kind: &str, name: &str) -> Option<String> {
+    n.api
+        .config_entries(Some(kind))
+        .into_iter()
+        .find(|e| e.name == name)
+        .map(|e| e.source)
+}
+
+/// The sentence a DELETE adds when what the API or UI stored under the name is removed and nothing
+/// takes its place (REQ: API-016).
+const STORED_IS_REMOVED: &str = "What was stored through the API or UI under this name is removed.";
+
+/// REQ: API-016, API-002 (ADR-271, ADR-069) — a DELETE does one of four things, and the plan's
+/// impact says which, so whoever approves it (or an agent that did not read `source`) is told:
+/// what the API or UI stored is deleted, an override goes back to the config file's entry, an
+/// entry only the file defines is hidden (the file is not edited), and a hidden entry is brought
+/// back by removing it again. Each is planned with a dry run, applied, and `config/entries` then
+/// reads the source the sentence promised. A list's sentence follows the result: it says the
+/// blocks stop only when the list really is gone.
+#[tokio::test]
+async fn api_016_a_remove_says_which_of_the_four_things_it_did() {
+    // (kind, `config/entries` kind, the file's entry, an override of it, a new entry)
+    let cases = [
+        (
+            ManagedKind::List,
+            "list",
+            "filelist",
+            json!({ "rules": ["other.example"] }),
+            json!({ "rules": ["x.example"] }),
+        ),
+        (
+            ManagedKind::UpstreamGroup,
+            "upstream_group",
+            "edge",
+            json!({ "members": ["a", "b"] }),
+            json!({ "members": ["b"] }),
+        ),
+        (
+            ManagedKind::Group,
+            "group",
+            "kids",
+            json!({ "networks": ["10.1.0.0/24"], "priority": 5 }),
+            json!({ "networks": ["10.2.0.0/24"] }),
+        ),
+    ];
+    for (kind, label, file_name, over, fresh) in cases {
+        let n = Node::standalone(config(REMOVABLE));
+        let in_effect = |n: &Node, name: &str| -> bool {
+            let run = n.running();
+            match kind {
+                ManagedKind::List => run.list.iter().any(|x| x.name.as_str() == name),
+                ManagedKind::UpstreamGroup => {
+                    run.upstream_group.iter().any(|x| x.name.as_str() == name)
+                }
+                _ => run.group.iter().any(|x| x.name.as_str() == name),
+            }
+        };
+
+        // A write (PUT) of a new name says none of the removal sentences.
+        let c = dry(&n, kind, "mine", Some(fresh.clone())).await.unwrap();
+        assert!(c.before.is_none() && c.after.is_some(), "{label}: {c:?}");
+        assert!(
+            !c.impact.contains(STORED_IS_REMOVED) && !c.impact.contains("hidden"),
+            "{label} put: {}",
+            c.impact
+        );
+
+        // Added through the API: deleted.
+        n.write(kind, "mine", Some(fresh)).await.unwrap();
+        assert_eq!(source_of(&n, label, "mine").as_deref(), Some("added"));
+        let c = dry(&n, kind, "mine", None).await.unwrap();
+        assert!(c.before.is_some() && c.after.is_none(), "{label}: {c:?}");
+        assert!(
+            c.impact.contains(STORED_IS_REMOVED),
+            "{label} added: {}",
+            c.impact
+        );
+        n.write(kind, "mine", None).await.unwrap();
+        assert_eq!(source_of(&n, label, "mine"), None, "{label}");
+
+        // An override of the file's entry: it goes back to the file's entry.
+        n.write(kind, file_name, Some(over)).await.unwrap();
+        assert_eq!(source_of(&n, label, file_name).as_deref(), Some("override"));
+        let c = dry(&n, kind, file_name, None).await.unwrap();
+        assert!(c.before.is_some() && c.after.is_some(), "{label}: {c:?}");
+        assert!(
+            c.impact.contains("removed") && c.impact.contains("applies again"),
+            "{label} override: {}",
+            c.impact
+        );
+        n.write(kind, file_name, None).await.unwrap();
+        assert_eq!(source_of(&n, label, file_name).as_deref(), Some("file"));
+
+        // An entry only the file defines: hidden, the file is not edited.
+        let c = dry(&n, kind, file_name, None).await.unwrap();
+        assert!(c.before.is_some() && c.after.is_none(), "{label}: {c:?}");
+        assert!(
+            c.impact.contains("hidden") && c.impact.contains("not changed"),
+            "{label} file: {}",
+            c.impact
+        );
+        n.write(kind, file_name, None).await.unwrap();
+        assert_eq!(source_of(&n, label, file_name).as_deref(), Some("hidden"));
+        assert!(!in_effect(&n, file_name), "{label}: hidden");
+
+        // The same removal again undoes it: the file's entry is back.
+        let c = dry(&n, kind, file_name, None).await.unwrap();
+        assert!(c.before.is_none() && c.after.is_some(), "{label}: {c:?}");
+        assert!(
+            c.impact.contains("was hidden") && c.impact.contains("applies again"),
+            "{label} hidden: {}",
+            c.impact
+        );
+        n.write(kind, file_name, None).await.unwrap();
+        assert_eq!(source_of(&n, label, file_name).as_deref(), Some("file"));
+        assert!(in_effect(&n, file_name), "{label}: brought back");
+
+        // A name nobody defines is not found, and says nothing of hiding.
+        let e = dry(&n, kind, "ghost", None).await.unwrap_err();
+        assert!(said(&e).contains("no `ghost`"), "{label}: {}", said(&e));
+    }
+}
+
+/// REQ: API-016, API-002 (ADR-271, ADR-069) — a marker that hides a name no config file defines
+/// any more (the file's entry was edited out after it was hidden) is not an entry anybody made:
+/// removing it removes what the API or UI stored, and the plan does not say an entry was made
+/// through the API or UI, nor that nothing of the name is left.
+#[tokio::test]
+async fn api_016_removing_a_leftover_hiding_does_not_say_an_entry_was_made() {
+    let n = Node::standalone(config(REMOVABLE));
+    n.store("upstream_group", "gone", &json!({ "hidden": true }));
+    assert_eq!(n.stored("upstream_group"), vec!["gone".to_owned()]);
+    let c = dry(&n, ManagedKind::UpstreamGroup, "gone", None)
+        .await
+        .unwrap();
+    assert!(c.before.is_none() && c.after.is_none(), "{c:?}");
+    assert!(c.impact.contains(STORED_IS_REMOVED), "{}", c.impact);
+    for claim in ["made through the API or UI", "nothing of that name is left"] {
+        assert!(
+            !c.impact.contains(claim),
+            "{claim}: a leftover marker was not made by anyone: {}",
+            c.impact
+        );
+    }
+    let done = n
+        .write(ManagedKind::UpstreamGroup, "gone", None)
+        .await
+        .unwrap();
+    assert!(done.applied, "{done:?}");
+    assert_eq!(
+        n.stored("upstream_group"),
+        Vec::<String>::new(),
+        "the marker is removed"
+    );
+}
+
+/// REQ: API-016, API-002 (ADR-271) — the list sentence follows what the removal does: when the
+/// DELETE of an override, or of a hidden list, puts the file's list back, blocking by it goes on
+/// (or starts): the impact does not say its blocks stop. When the list really is gone it does.
+#[tokio::test]
+async fn api_016_a_list_remove_says_its_blocks_stop_only_when_they_do() {
+    let n = Node::standalone(config(REMOVABLE));
+    let stops = "Its blocks stop";
+    let compiled = "downloaded and compiled";
+
+    // The file's list, hidden: gone, the blocks stop.
+    let c = dry(&n, ManagedKind::List, "filelist", None).await.unwrap();
+    assert!(c.impact.contains(stops), "{}", c.impact);
+    n.write(ManagedKind::List, "filelist", None).await.unwrap();
+
+    // Removed again: the file's list is back, so the blocks do not stop.
+    let c = dry(&n, ManagedKind::List, "filelist", None).await.unwrap();
+    assert!(!c.impact.contains(stops), "{}", c.impact);
+    assert!(c.impact.contains(compiled), "{}", c.impact);
+    n.write(ManagedKind::List, "filelist", None).await.unwrap();
+
+    // An override reverted: the file's list applies again, the blocks do not stop either.
+    n.write(
+        ManagedKind::List,
+        "filelist",
+        Some(json!({ "rules": ["other.example"] })),
+    )
+    .await
+    .unwrap();
+    let c = dry(&n, ManagedKind::List, "filelist", None).await.unwrap();
+    assert!(!c.impact.contains(stops), "{}", c.impact);
+    assert!(c.impact.contains(compiled), "{}", c.impact);
+
+    // A list made through the API and removed: it is gone, the blocks stop.
+    n.write(
+        ManagedKind::List,
+        "mine",
+        Some(json!({ "rules": ["x.example"] })),
+    )
+    .await
+    .unwrap();
+    let c = dry(&n, ManagedKind::List, "mine", None).await.unwrap();
+    assert!(c.impact.contains(stops), "{}", c.impact);
+
+    // A write (PUT) says nothing of removal.
+    let c = dry(
+        &n,
+        ManagedKind::List,
+        "mine",
+        Some(json!({ "rules": ["y.example"] })),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !c.impact.contains("applies again") && !c.impact.contains("hidden"),
+        "{}",
+        c.impact
+    );
+}
