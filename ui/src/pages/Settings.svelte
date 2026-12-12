@@ -78,10 +78,9 @@
   ];
   // REQ: API-015 (T48.1) — the fields of `[reverse_dns]`.
   const reverseDnsFields: Field[] = [
-    { key: 'enabled', label: t('Name devices from reverse DNS'), type: 'bool', initial: false,
-      help: t('A device with no other name (none you gave it, no DHCP or mDNS name) is named by the PTR record of its address, looked up like any other question: names on this network first, then forwarded domains and stub zones, then the upstreams.') },
+    { key: 'enabled', label: t('Name devices from reverse DNS'), type: 'bool', initial: false },
     { key: 'networks', label: t('Only these networks'), type: 'lines', placeholder: '10.20.0.0/16\n192.168.1.0/24',
-      help: t("Addresses or networks, one per line. Empty: every device. List the networks your own reverse zones cover, so other devices' addresses never reach the upstreams.") },
+      help: t('One per line; empty looks up none. 0.0.0.0/0 and ::/0 cover every address.') },
   ];
   // REQ: OBS-024 (T13.1) — the fields of `[simulate]`.
   const simulateFields: Field[] = [
@@ -1152,10 +1151,10 @@
       summary={(d) => {
         const n = Array.isArray(d.networks) ? (d.networks as unknown[]).length : 0;
         if (d.enabled !== true) return t('off');
-        return n === 0 ? t('on: every device') : t('on: {n} networks', { n });
+        return n === 0 ? t('on: no networks') : tn('on: {n} network', 'on: {n} networks', n, { n });
       }} />
     <p class="muted small">
-      {t('Looked up in the background, like any other question: a name appears a moment after the device is first shown. It only names a device; it never puts it in a group.')}<HelpButton id="reverse-dns" />
+      {t('A device with no other name is named by its PTR record, a moment after it is first shown.')}<HelpButton id="reverse-dns" />
     </p>
     <!-- REQ: OBS-024 (T13.1) — change simulation's switches and bounds. -->
     <ConfigEditor kind="simulate" path="simulate-settings" singleton title={t('Change simulation')} noun={t('simulation settings')} fields={simulateFields}
