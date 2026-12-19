@@ -6662,3 +6662,31 @@ REQ: DNS-010, DNS-018, FLT-005, FLT-007, FLT-010, FLT-013, FLT-014, OBS-001, OBS
 - Amends the tab list of ADR-121 only in the label `Audit & logs` and the order; no spec text names the moved cards' tab except history lines.
 
 REQ: API-005, API-002, OPS-005, API-012, DOC-006, NFR-001.
+
+## ADR-295 — When a device was last seen: `lastSeen` on the devices, from a counter for client-ID devices and the seen table (Proposed)
+
+**Context:** GitHub issue #233. The Devices tab and `GET /api/v1/clients` say how a device is configured, never whether it still asks: the Last hour tab covers only the last 60–65 minutes, so a device quiet for a day can't be told from one that never asked. Workloads (`WorkloadInfo.lastSeen`) and cluster nodes already have a last-seen time. The seen table (CLU-014, ADR-151) keeps the first and last query per address for 30 days, but a device that has a client-ID key (ADR-218) is counted under that key, and such keys stay out of the seen table on purpose (ADR-218: no drill baseline or affinity row).
+
+**Decision:**
+1. **A counter for devices with a key.** `Aggregates` gets `device_seen`: per client-ID device key, the latest query time in seconds, updated on the telemetry thread in the branch that leaves `Synthetic::Device` keys out of the seen table (after exclusions and probes, like the seen table): one map write per such event, nothing on the query path, no event field. It stays apart from the seen table, so drills and the affinity view are unchanged.
+2. **Which source a device uses.** A device that has a key (ADR-218: an `id:` match, no network wider than one address, a name that is not an address and doesn't start with `id:`) takes its time from the counter only, never from the seen table: all its queries count under its key, so a seen-table row for one of its addresses is from before it had one. A device without a key takes the latest `last_s` over its single addresses (`/32`, `/128`) from the seen table. A device matched only by MAC, or by a network wider than one address, gets none: a network is many hosts, and a MAC-only device has no stable address.
+3. **Bounded by the configuration.** `switch_client_ids` (where a reload hands the telemetry thread the new keys) drops counter entries for keys no device holds now, so the counter never holds more entries than devices with a key. A query made just before a reload can re-add an old key for a moment; the next reload, or the 30-day expiry, removes it, and it is never shown (it names no device). A renamed device starts afresh (its key is a hash of its name); a removed device's entry goes.
+4. **Kept like the seen table.** Saved as a `devices` field of `clients-seen.json` (`serde(default)`, so an older build ignores it), hourly and at shutdown, and loaded at start; the first `switch_client_ids` after start prunes what was loaded. It holds keys and times only, never names or IDs; node-local, like the seen table.
+5. **30 days, checked on read.** A time older than 30 days (`seen::EXPIRY_S`) is never shown, from either source, whether or not the hourly expiry has run.
+6. **On `ClientInfo`.** `GET /api/v1/clients` gains `lastSeen` (RFC 3339, like `WorkloadInfo.lastSeen`), absent when there is no time. It is activity, not configuration, so it is filled only when the caller may read analytics (any signed-in role; an agent token with `analytics:read` besides `config:read`) and the query-log privacy level is below 2; otherwise it is absent, and the rest of the answer is unchanged. A group-restricted token sees it only on the devices it already sees (AGT-004, ADR-064). The `ETag` stays the configuration version: it is the `If-Match` version for writes (ADR-040), and the answer already holds data that changes without it (`identity`). The MCP tools and resource that list devices carry the field the same way.
+7. **Privacy level and exclusions.** At privacy level 2 and above an event has no client, so neither source advances; after the level is lowered, a device shows the time from before, until a new query or the 30-day expiry. A device whose queries are all excluded (`[exclusions]`, OBS-022) has no time.
+8. **Cluster.** `lastSeen` is the latest time over the nodes, carried by the per-node read `GET /clients` already makes for the identities. A node that doesn't answer, or runs a version without the field, adds nothing, and is listed in `missingNodes` (CLU-002).
+9. **UI and CLI.** A sortable **Last seen** column on the Devices tab, formatted like the Workloads tab's (`ago(…)`, else "not in the last 30 days"), hidden when the field can't be filled for this user. `telltale ctl clients` shows a `LAST SEEN` column from the same answer.
+
+**Alternatives considered:**
+- *A separate read* (`GET /api/v1/stats/last-seen`, joined to the devices by name): a cleaner split by permission, but a second call for the UI, the CLI and agents, and a new route to add to the group-aware list. Not chosen.
+- *Adding client-ID keys to the seen table:* they would reach drill baselines and the affinity view, which ADR-218 rules out.
+- *Reading the newest query-log row per device:* slow for a device quiet for days, and the query log can't be read by these devices' names yet (ADR-218, ADR-231).
+
+**Consequences:**
+- A device that hasn't asked within 30 days, was renamed within that time, or is matched only by MAC or a network shows no time.
+- A device without a key can lack a time when the seen table is full (`seen::MAX_CLIENTS`, 4,096 addresses).
+- The cost: one map write per client-ID query on the telemetry thread, a map no larger than the devices with a key, a few bytes per such device in `clients-seen.json`, and one lookup per device when `GET /clients` is answered.
+- Amends ADR-218 only by adding this counter; its seen-table exclusion stands.
+
+REQ: OBS-046, OBS-001, OBS-012, CLU-014, AGT-004, API-005.
