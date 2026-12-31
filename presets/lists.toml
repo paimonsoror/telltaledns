@@ -10,25 +10,25 @@
 [[list]]
 name = "hagezi-light"
 title = "HaGeZi Light"
-url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt"
+url = "https://hagezi-mirror.dnsbunker.org/adblock/light.txt"
 description = "Conservative ad and tracker blocking. About 2.5 MiB to download."
 
 [[list]]
 name = "hagezi-pro"
 title = "HaGeZi Pro"
-url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
+url = "https://hagezi-mirror.dnsbunker.org/adblock/pro.txt"
 description = "Balanced ad and tracker blocking. About 5.2 MiB to download."
 
 [[list]]
 name = "hagezi-pro-plus"
 title = "HaGeZi Pro++"
-url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.plus.txt"
+url = "https://hagezi-mirror.dnsbunker.org/adblock/pro.plus.txt"
 description = "Stricter blocking. About 5.4 MiB to download."
 
 [[list]]
 name = "hagezi-tif"
 title = "HaGeZi Threat Intelligence Feeds"
-url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.txt"
+url = "https://hagezi-mirror.dnsbunker.org/adblock/tif.txt"
 description = "Malware and phishing domains. About 17 MiB to download."
 
 [[list]]

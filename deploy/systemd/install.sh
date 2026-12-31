@@ -987,7 +987,7 @@ write_config() { # file
     esac
     case "$M" in *,*) S=fastest ;; *) S=failover ;; esac
     printf '[[upstream_group]]\nname = "default"\nmembers = [%s]\nstrategy = "%s"\n' "$M" "$S"
-    HG="https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock"
+    HG="https://hagezi-mirror.dnsbunker.org/adblock"
     if [ "$LISTS" != 0 ]; then
       for n in $LISTS; do
         echo
