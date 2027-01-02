@@ -50,6 +50,9 @@ struct Fake {
     cluster: Mutex<Option<ClusterView>>,
     /// REQ: AGT-009 (GitHub issue #254) — the lists (`None`: the two small ones).
     lists_now: Mutex<Option<Vec<ListInfo>>>,
+    /// REQ: FLT-020 — the rows a cluster node answers `GET /api/v1/lists` with, which hold the
+    /// primary's states (`None`: its own lists).
+    cluster_rows: Mutex<Option<Vec<ListInfo>>>,
 }
 
 /// The one finding the fake reports.
@@ -464,6 +467,10 @@ impl Backend for Fake {
             published_unix_seconds: None,
         };
         vec![list("ads"), list("quiet")]
+    }
+    fn list_rows(&self) -> Vec<ListInfo> {
+        let rows = self.cluster_rows.lock().unwrap().clone();
+        rows.unwrap_or_else(|| self.lists())
     }
     fn cluster(&self) -> ClusterView {
         self.cluster
@@ -987,6 +994,25 @@ differing = true
                 "`busy` was checked or refreshed 3 s ago",
             )
             .retry_after(7)),
+            // REQ: FLT-020 — a check's answer that says where the copy in use came from, with why
+            // its own address didn't give it (as a newer or another primary could send it).
+            "onmirror" => Ok(crate::model::ListNowResult {
+                list: w.name.clone(),
+                node: "test".into(),
+                op: "check".into(),
+                outcome: "failed".into(),
+                detail: "not downloaded".into(),
+                served_from: Some(crate::model::ListServedFrom {
+                    role: "mirror".into(),
+                    host: "mirror.example".into(),
+                    fallback: true,
+                    since_unix_seconds: Some(5),
+                    address_error: Some("connect 192.0.2.7:443: refused".into()),
+                    mirror_index: Some(0),
+                }),
+                enabled: true,
+                ..crate::model::ListNowResult::default()
+            }),
             _ => Ok(crate::model::ListNowResult {
                 list: w.name.clone(),
                 node: "test".into(),
@@ -1003,11 +1029,28 @@ differing = true
     }
     fn check_list(
         &self,
-        _: serde_json::Value,
+        body: serde_json::Value,
+        try_mirrors: bool,
     ) -> BoxFuture<Result<crate::model::CheckResult, Problem>> {
+        // REQ: FLT-020 — an answer for each mirror of the draft, by place and host.
+        let mirrors: Vec<crate::model::CheckMirror> = body["mirrors"]
+            .as_array()
+            .filter(|_| try_mirrors)
+            .into_iter()
+            .flatten()
+            .zip(0u32..)
+            .map(|(m, index)| crate::model::CheckMirror {
+                index,
+                host: m.as_str().unwrap().split('/').nth(2).unwrap().to_owned(),
+                ok: true,
+                rules: Some(1),
+                error: None,
+            })
+            .collect();
         // What a page that isn't a list looks like to the parser.
-        Box::pin(async {
+        Box::pin(async move {
             Ok(crate::model::CheckResult {
+                mirrors,
                 ok: false,
                 detail: "0 rules from 2 lines (2 invalid, 0 unsupported)".into(),
                 rules: Some(0),
@@ -11179,4 +11222,145 @@ async fn api_018_import_csv_keeps_the_gates_and_is_audited() {
         .unwrap();
     let d: serde_json::Value = serde_json::from_str(&rows[0].detail).unwrap();
     assert_eq!(d["input"], "csv", "{d}");
+}
+
+// REQ: FLT-020, AGT-009 — an agent's Check now says which host the copy in use came from, never why
+// the list's own address didn't give it; an operator reads both.
+#[tokio::test]
+async fn flt_020_an_agents_check_now_says_the_host_and_not_why() {
+    let (app, _) = app();
+    let operator = user_token(&app, "olga", auth::Role::Operator);
+    let agent = {
+        let u = app
+            .auth
+            .create_user(
+                "aria",
+                "a long enough password",
+                auth::Role::Operator,
+                false,
+                NOW,
+            )
+            .unwrap();
+        let (id, secret) = (auth::crypto::random_id(), auth::crypto::random_secret());
+        app.auth
+            .state()
+            .create_token(
+                &id,
+                u.id,
+                "agent",
+                &auth::crypto::secret_hash(&secret),
+                "write",
+                None,
+                NOW,
+            )
+            .unwrap();
+        app.auth
+            .state()
+            .set_token_agent(&id, "config:write:lists", None, None)
+            .unwrap();
+        format!("tt_{id}_{secret}")
+    };
+    let check = |bearer: &str| {
+        Request::post("/api/v1/lists/onmirror/check")
+            .header("authorization", format!("Bearer {bearer}"))
+            .header("x-telltale-reason", "the list shows a mirror")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (s, _, v) = send(&app, check(&operator)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v.to_string().contains("192.0.2.7"), "{v}");
+    let (s, _, v) = send(&app, check(&agent)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["servedFrom"]["host"], "mirror.example", "{v}");
+    assert!(v["servedFrom"].get("addressError").is_none(), "{v}");
+    assert!(!v.to_string().contains("192.0.2.7"), "{v}");
+}
+
+// REQ: FLT-020, AGT-009 — no list status an agent reads says why the list's own address didn't give
+// the copy in use: not the REST rows, a cluster node's rows of the primary's state, nor either
+// form of the MCP tool. A person reads it.
+#[tokio::test]
+async fn flt_020_agents_read_list_status_without_address_error_text() {
+    let (app, fake) = app();
+    let agent = agent_token(&app, "aria", &["config:read"]).await;
+    let mut rows = fake.lists();
+    rows[0].served_from = Some(crate::model::ListServedFrom {
+        role: "mirror".into(),
+        host: "mirror.example".into(),
+        fallback: true,
+        since_unix_seconds: Some(5),
+        address_error: Some("connect 192.0.2.7:443: refused".into()),
+        mirror_index: Some(0),
+    });
+    // This node's own rows, then the rows a cluster node answers with.
+    for cluster in [false, true] {
+        *fake.lists_now.lock().unwrap() = (!cluster).then(|| rows.clone());
+        *fake.cluster_rows.lock().unwrap() = cluster.then(|| rows.clone());
+        let as_bearer = |bearer: &str| {
+            Request::get("/api/v1/lists")
+                .header("authorization", format!("Bearer {bearer}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        let (s, _, person) = get(&app, "/api/v1/lists").await;
+        assert_eq!(s, StatusCode::OK, "{person}");
+        assert!(person.to_string().contains("192.0.2.7"), "{person}");
+        let (s, _, rest) = send(&app, as_bearer(&agent)).await;
+        assert_eq!(s, StatusCode::OK, "{rest}");
+        let mut answers = vec![rest];
+        for args in [serde_json::json!({}), serde_json::json!({ "name": "ads" })] {
+            let v = mcp_call(&app, &agent, "list_effectiveness", args).await;
+            assert_eq!(v["result"]["isError"], false, "{v}");
+            answers.push(v);
+        }
+        for v in answers {
+            let said = v.to_string();
+            assert!(said.contains("mirror.example"), "cluster {cluster}: {said}");
+            assert!(!said.contains("192.0.2.7"), "cluster {cluster}: {said}");
+        }
+    }
+}
+
+// REQ: FLT-020, API-002 — the audit entry of a draft list check names the hosts of the mirrors it
+// asked, never their paths; an agent's check asks none and names none.
+#[tokio::test]
+async fn flt_020_the_check_audit_names_the_mirror_hosts_asked() {
+    let (app, _) = app();
+    let operator = user_token(&app, "olga", auth::Role::Operator);
+    let agent = agent_token(&app, "aria", &["config:write:lists"]).await;
+    let body = serde_json::json!({
+        "url": "https://lists.example/list.txt",
+        "mirrors": [
+            "https://mirror.example/secret-path/list.txt",
+            "https://other.example:8443/secret-path/list.txt",
+        ],
+    });
+    for bearer in [&operator, &agent] {
+        let req = Request::post("/api/v1/checks/list")
+            .header("authorization", format!("Bearer {bearer}"))
+            .header("content-type", "application/json")
+            .header("x-telltale-reason", "try the draft")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let (s, _, v) = send(&app, req).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    let mut entries = app
+        .auth
+        .state()
+        .audit_page(None, 10, Some("check.list"), None)
+        .unwrap()
+        .into_iter()
+        .map(|e| format!("{e:?}"))
+        .collect::<Vec<_>>();
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    // Newest first: the agent's, then the operator's.
+    let (by_agent, by_operator) = (entries.remove(0), entries.remove(0));
+    assert!(
+        by_operator.contains("mirror.example") && by_operator.contains("other.example:8443"),
+        "{by_operator}"
+    );
+    assert!(!by_operator.contains("secret-path"), "{by_operator}");
+    assert!(!by_agent.contains("mirror.example"), "{by_agent}");
 }

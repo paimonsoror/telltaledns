@@ -111,6 +111,14 @@ spec:
           labels: { severity: warning }
           annotations:
             summary: Filter list {{ "{{" }} $labels.list {{ "}}" }} has never refreshed successfully on {{ "{{" }} $labels.instance {{ "}}" }} and its latest refresh failed (check its URL, path or rules).
+        # REQ: FLT-020, OBS-005 — a list with mirrors, a day on another address's copy than its
+        # `url`'s. The URL may have failed or only be behind; a disabled list isn't exported.
+        - alert: TelltaleDNSListOnFallback
+          expr: telltale_list_fallback_in_use{job=~"{{ include "telltale.fullname" . }}(-resolver)?-metrics"} == 1
+          for: 24h
+          labels: { severity: warning }
+          annotations:
+            summary: Filter list {{ "{{" }} $labels.list {{ "}}" }} on {{ "{{" }} $labels.instance {{ "}}" }} has used a copy from another address, not from its own, for over a day.
         - alert: TelltaleDNSTelemetryDropping
           expr: sum by (instance) (rate(telltale_telemetry_dropped_total{job=~"{{ include "telltale.fullname" . }}(-resolver)?-metrics"}[10m])) > 0
           for: 30m

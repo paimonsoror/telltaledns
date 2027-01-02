@@ -72,8 +72,9 @@ pub struct ListMeta {
     pub published: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rules: Option<u64>,
-    /// The newest publication date `url` itself has served: whether what it serves now is older
-    /// than what it served before.
+    /// The newest publication date of a copy `url` itself has served and this node took (or, before
+    /// any was taken, of a usable one it turned down as rolled back): whether what it serves now is
+    /// older than what it served before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url_published: Option<u64>,
     /// While the copy comes from other addresses, the rule count their copies are compared with

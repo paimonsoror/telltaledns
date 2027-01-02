@@ -1982,3 +1982,31 @@ async fn obs_045_an_answer_is_serialized_once_and_shared() {
 
 #[path = "health_overview_clients_tests.rs"]
 mod clients_tests;
+
+// REQ: FLT-020, OBS-045 — the blocklists check is degraded while a list has long used a mirror, and
+// doesn't say then that every list updates from where it should.
+#[test]
+fn flt_020_the_blocklists_check_says_a_list_uses_a_mirror() {
+    let blocklists = |reasons: Vec<HealthReason>| {
+        let o = assemble(inputs(
+            vec![("a", part("a"))],
+            view(false, vec![]),
+            health(reasons),
+        ));
+        o.checks
+            .iter()
+            .find(|c| c.key == "blocklists")
+            .map(|c| (c.level.clone(), serde_json::to_value(&c.value).unwrap()))
+            .unwrap()
+    };
+    let (level, value) = blocklists(vec![reason("degraded", "list_on_fallback", None)]);
+    assert_eq!(level, "degraded", "{value}");
+    assert_eq!(value["code"], "lists_on_fallback", "{value}");
+    assert_eq!(value["params"]["count"], 1, "{value}");
+    // A failing or stale list is the more telling.
+    let (_, value) = blocklists(vec![
+        reason("degraded", "list_on_fallback", None),
+        reason("degraded", "list_failing", None),
+    ]);
+    assert_eq!(value["code"], "lists_failing", "{value}");
+}

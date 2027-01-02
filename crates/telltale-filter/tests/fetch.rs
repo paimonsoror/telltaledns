@@ -18,7 +18,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use telltale_config::ListKind;
 use telltale_filter::fetch::{
     Client, FetchSettings, Fetcher, ListAddresses, ListMeta, ListSource, ListSpec, MirrorTable,
-    Outcome, Resolve, Store, content_hash, host_of, served,
+    Outcome, Proxy, Resolve, Store, content_hash, host_of, served,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -38,6 +38,8 @@ struct Reply {
     headers: Vec<(String, String)>,
     body: Vec<u8>,
     delay: Duration,
+    /// Send the headers, then wait this long before the body.
+    body_delay: Duration,
     /// Hold the answer until the test lets it go (`notify_one`, which counts even when it comes
     /// first), for a test whose outcome must not depend on how fast the machine is.
     hold: Option<Arc<Notify>>,
@@ -172,6 +174,8 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
     }
     head.push_str("\r\n");
     let _ = s.write_all(head.as_bytes()).await;
+    let _ = s.flush().await;
+    tokio::time::sleep(reply.body_delay).await;
     let _ = s.write_all(&reply.body).await;
     let _ = s.shutdown().await;
 }
@@ -2090,24 +2094,50 @@ struct Author {
     srv: Server,
     sites: Sites,
     table: MirrorTable,
+    /// Per host: how long before its headers, and then before its body.
+    slow: Slow,
 }
+
+type Slow = Arc<Mutex<HashMap<String, (Duration, Duration)>>>;
 
 impl Author {
     async fn new() -> Self {
         let sites: Sites = Arc::default();
         let held = sites.clone();
+        let slow: Slow = Arc::default();
+        let delays = slow.clone();
         let srv = serve(
             handler(move |req, _| {
                 let host = req.headers["host"].split(':').next().unwrap().to_owned();
                 let Some((code, body, etag)) = held.lock().unwrap().get(&host).cloned() else {
                     return status(404);
                 };
+                let (delay, body_delay) = delays
+                    .lock()
+                    .unwrap()
+                    .get(&host)
+                    .copied()
+                    .unwrap_or_default();
+                if code == NO_ANSWER {
+                    return Reply {
+                        hold: Some(Arc::new(Notify::new())),
+                        ..Reply::default()
+                    };
+                }
+                if code == 302 {
+                    return Reply {
+                        delay,
+                        ..status(code).header("Location", &body)
+                    };
+                }
                 if req.headers.get("if-none-match") == Some(&etag) {
                     return status(304);
                 }
                 Reply {
                     status: code,
                     body: body.into_bytes(),
+                    delay,
+                    body_delay,
                     ..Reply::default()
                 }
                 .header("ETag", &etag)
@@ -2123,7 +2153,19 @@ impl Author {
             base("codeberg.test"),
         ))
         .unwrap();
-        Self { srv, sites, table }
+        Self {
+            srv,
+            sites,
+            table,
+            slow,
+        }
+    }
+
+    fn delay(&self, host: &str, headers: Duration, body: Duration) {
+        self.slow
+            .lock()
+            .unwrap()
+            .insert(host.to_owned(), (headers, body));
     }
 
     fn set(&self, host: &str, code: u16, body: &str) {
@@ -2775,6 +2817,153 @@ async fn flt_020_a_copy_stored_before_the_upgrade() {
     assert!(e.contains("far fewer rules"), "{e}");
 }
 
+/// The stored metadata of list `l` with the switch to another address 30 days back, and a
+/// fetcher that reads it.
+fn long_away(f: &Fetcher, dir: &std::path::Path) -> Arc<Fetcher> {
+    let mut m = meta_of(f, "l");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    m.mirror_since = Some(now - 30 * 86_400);
+    f.store().save_meta("l", &m).unwrap();
+    fetcher(dir, settings(), &[])
+}
+
+/// An error body with a date in a header comment.
+fn dated_error(day: u8) -> String {
+    format!("! Last modified: {day:02} Jan 2025 12:00 UTC\n<html>oops</html>\n")
+}
+
+/// REQ: FLT-020 — a body from `url` that is refused says nothing about what `url` published: when
+/// `url` is back with a copy dated between its last good one and that body's date, it takes the
+/// list back.
+#[tokio::test]
+async fn flt_020_invalid_url_body_does_not_poison_url_published() {
+    let a = Author::new().await;
+    a.set("github.test", 200, &published(10, 3));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let s = a.list("github.test");
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+
+    a.set("github.test", 200, &dated_error(20));
+    a.set("gitlab.test", 200, &published(15, 3));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(from_of(&f, &s), mirror("gitlab.test", true));
+
+    a.set("github.test", 200, &published(14, 3));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(from_of(&f, &s), primary(false));
+}
+
+/// REQ: FLT-020 — nor does a refused body with an old date, for a node that never had `url`'s
+/// copy: a later rolled-back copy is still not taken for what `url` publishes now.
+#[tokio::test]
+async fn flt_020_an_unusable_older_body_is_not_what_url_published() {
+    let a = Author::new().await;
+    a.set("github.test", 503, "");
+    a.set("gitlab.test", 200, &published(15, 3));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let s = a.list("github.test");
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    let stored = meta_of(&f, "l");
+    let f = long_away(&f, tmp.path());
+
+    a.set("github.test", 200, &dated_error(5));
+    f.refresh_one(&s).await;
+    a.set("github.test", 200, &published(7, 3));
+    f.refresh_one(&s).await;
+    assert_eq!(from_of(&f, &s), mirror("gitlab.test", true));
+    assert_eq!(meta_of(&f, "l").content_hash, stored.content_hash);
+}
+
+/// REQ: FLT-020, FLT-004 — a copy from `url` held for shrinking gets its second look, also after a
+/// long time on a mirror: holding it doesn't count as `url` having served it before.
+#[tokio::test]
+async fn flt_020_a_held_url_copy_gets_its_second_look() {
+    let a = Author::new().await;
+    a.set("github.test", 200, &published(10, 3000));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let s = a.list("github.test");
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    a.set("github.test", 503, "");
+    a.set("gitlab.test", 200, &published(15, 3000));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    let f = long_away(&f, tmp.path());
+
+    a.set("github.test", 200, &published(14, 1000));
+    let got = f.refresh_one(&s).await;
+    assert!(matches!(got, Outcome::Held(_)), "{got:?}");
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(from_of(&f, &s), primary(false));
+    assert_eq!(meta_of(&f, "l").rules, Some(1000));
+}
+
+/// REQ: FLT-020 — once `url` is set to the mirror that supplied the copy, the copy is from the
+/// list's own address: the old address's error is not said of it.
+#[tokio::test]
+async fn flt_020_changing_url_to_active_mirror_clears_address_error_in_served() {
+    let a = Author::new().await;
+    a.set("github.test", 503, "");
+    a.set("gitlab.test", 200, &published(10, 3));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let s = a.list("github.test");
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    let got = served(&s, &meta_of(&f, "l")).unwrap();
+    assert!(got.fallback && got.address_error.unwrap().contains("503"));
+
+    // Before any refresh of the new `url`.
+    let moved = a.list("gitlab.test");
+    let got = served(&moved, &meta_of(&f, "l")).unwrap();
+    assert!(!got.fallback);
+    assert_eq!(got.address_error, None);
+    assert_eq!(got.since, None);
+}
+
+/// REQ: FLT-020 — what was passed over was judged against the copy in use then, at an address the
+/// list had then: a new copy, or an address taken off the list, drops it.
+#[tokio::test]
+async fn flt_020_passed_over_copies_are_dropped_with_the_copy_or_the_mirror() {
+    let a = Author::new().await;
+    a.set("github.test", 200, &published(10, 3000));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let s = a.list("github.test");
+    f.refresh_one(&s).await;
+    let passed = |f: &Fetcher| -> Vec<String> {
+        meta_of(f, "l")
+            .passed_over
+            .iter()
+            .map(|p| host_of(&p.url).split(':').next().unwrap().to_owned())
+            .collect()
+    };
+
+    a.set("github.test", 503, "");
+    a.set("gitlab.test", 200, &published(9, 3001));
+    assert!(matches!(f.refresh_one(&s).await, Outcome::Failed(_)));
+    assert_eq!(passed(&f), ["gitlab.test"]);
+
+    // The address is no longer the list's.
+    let mut without = s.clone();
+    without
+        .addresses
+        .fallbacks
+        .retain(|m| !m.url.contains("gitlab.test"));
+    assert!(matches!(f.refresh_one(&without).await, Outcome::Failed(_)));
+    assert_eq!(passed(&f), Vec::<String>::new());
+
+    // Another copy is stored.
+    assert!(matches!(f.refresh_one(&s).await, Outcome::Failed(_)));
+    assert_eq!(passed(&f), ["gitlab.test"]);
+    a.set("codeberg.test", 200, &published(11, 3000));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(passed(&f), Vec::<String>::new());
+}
+
 /// REQ: FLT-020 — after `url` changed, the stored copy is another list's: nothing of the new one
 /// is compared with it.
 #[tokio::test]
@@ -2867,4 +3056,369 @@ async fn flt_020_a_configured_mirror_over_https() {
     assert_eq!(from.address, mirror);
     assert!(from.fallback);
     assert_eq!(f.store().read_source("l").unwrap(), b"||ads.example^\n");
+}
+
+// ---------------------------------------------------------------- response-header limit
+
+/// A site that takes the request and never answers ([`Author::set`]'s code).
+const NO_ANSWER: u16 = 0;
+/// The header limit of these tests, under a far longer `fetch_timeout_secs`.
+const HEAD: Duration = Duration::from_secs(2);
+/// Well past [`HEAD`], and short of [`patient`]'s timeout: the header limit ended the wait.
+const SOON: Duration = Duration::from_secs(15);
+
+fn patient() -> FetchSettings {
+    FetchSettings {
+        timeout: Duration::from_secs(20),
+        ..settings()
+    }
+}
+
+fn limited_with(dir: &std::path::Path, client: Client, head: Duration) -> Arc<Fetcher> {
+    let store = Store::open(dir).unwrap();
+    Arc::new(Fetcher::new(store, client, patient()).with_header_limit(head))
+}
+
+fn limited(dir: &std::path::Path) -> Arc<Fetcher> {
+    let client = Client::new(Arc::new(Loopback), &[]).unwrap();
+    limited_with(dir, client, HEAD)
+}
+
+/// An [`Author`] with the same list at all three sites.
+async fn three_sites() -> Author {
+    let a = Author::new().await;
+    for host in ["github.test", "gitlab.test", "codeberg.test"] {
+        a.set(host, 200, &published(10, 3));
+    }
+    a
+}
+
+/// `refresh_one`, which must end [`SOON`].
+async fn refreshed_soon(f: &Arc<Fetcher>, s: &ListSpec) -> Outcome {
+    let got = tokio::time::timeout(SOON, f.refresh_one(s)).await;
+    assert!(got.is_ok(), "the refresh waited past the header limit");
+    got.unwrap()
+}
+
+fn assert_no_response(f: &Fetcher) {
+    let why = meta_of(f, "l").primary_error.unwrap_or_default();
+    assert!(why.contains("no response"), "{why}");
+}
+
+/// REQ: FLT-020 — a `url` that takes the request and never answers gives way to a mirror after the
+/// header limit, not the whole timeout; it keeps its usual retries.
+#[tokio::test]
+async fn flt_020_a_url_that_never_answers_gives_way_within_the_header_limit() {
+    let a = three_sites().await;
+    a.set("github.test", NO_ANSWER, "");
+    let tmp = tempfile::tempdir().unwrap();
+    let f = limited(tmp.path());
+    let s = a.list("github.test");
+
+    assert_eq!(refreshed_soon(&f, &s).await, Outcome::Updated);
+    assert_eq!(a.asked(), ["github.test", "gitlab.test"]);
+    assert_eq!(from_of(&f, &s), mirror("gitlab.test", true));
+    assert_no_response(&f);
+
+    a.set("github.test", 200, &published(11, 3));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    a.asked();
+
+    // With a copy of its own from `url`: the configured retries, then a mirror with that copy.
+    a.set("github.test", NO_ANSWER, "");
+    a.set("gitlab.test", 200, &published(11, 3));
+    assert_eq!(refreshed_soon(&f, &s).await, Outcome::Unchanged);
+    assert_eq!(
+        a.asked(),
+        ["github.test", "github.test", "github.test", "gitlab.test"]
+    );
+}
+
+/// REQ: FLT-020, FLT-004 — Check now and Refresh now, which someone waits for.
+#[tokio::test]
+async fn flt_020_check_now_and_refresh_now_of_a_silent_url_end_at_the_header_limit() {
+    let a = three_sites().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let f = limited(tmp.path());
+    let s = a.list("github.test");
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    a.set("github.test", NO_ANSWER, "");
+    a.asked();
+
+    let why = tokio::time::timeout(SOON, f.read_now(&s))
+        .await
+        .expect("Check now waited past the header limit")
+        .unwrap_err();
+    assert!(why.contains("no response"), "{why}");
+    assert_eq!(a.asked(), ["github.test"]);
+
+    let got = tokio::time::timeout(SOON, f.refresh_now(&s))
+        .await
+        .expect("Refresh now waited past the header limit");
+    assert_eq!(got, Outcome::Unchanged);
+    assert_eq!(a.asked(), ["github.test", "gitlab.test"]);
+}
+
+/// REQ: FLT-020 — the limit is on the response headers only: a body that takes longer is
+/// downloaded whole, from `url`, through a redirect, and from a mirror.
+#[tokio::test]
+async fn flt_020_the_header_limit_never_cuts_off_a_slow_body() {
+    let a = three_sites().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let f = limited(tmp.path());
+    let s = a.list("github.test");
+    let slow = HEAD * 2;
+
+    a.delay("github.test", Duration::ZERO, slow);
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(from_of(&f, &s), primary(false));
+    assert_eq!(a.asked(), ["github.test"]);
+
+    a.set("github.test", 302, &a.url("cdn.test"));
+    a.set("cdn.test", 200, &published(11, 3));
+    a.delay("github.test", Duration::ZERO, Duration::ZERO);
+    a.delay("cdn.test", Duration::ZERO, slow);
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(a.asked(), ["github.test", "cdn.test"]);
+
+    a.set("github.test", 404, "");
+    a.set("gitlab.test", 200, &published(12, 3));
+    a.delay("gitlab.test", Duration::ZERO, slow);
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(from_of(&f, &s), mirror("gitlab.test", true));
+}
+
+/// REQ: FLT-020 — a list without other addresses has nowhere else to go: it waits for the headers
+/// as long as `fetch_timeout_secs` allows.
+#[tokio::test]
+async fn flt_020_a_list_without_mirrors_waits_the_whole_timeout_for_headers() {
+    let srv = serve(
+        handler(|_, _| Reply {
+            delay: HEAD * 2,
+            ..ok("a.com\n")
+        }),
+        None,
+    )
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let f = limited(tmp.path());
+    let s = spec("l", srv.url("http", "h", "/l"));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(srv.requests().len(), 1);
+}
+
+/// REQ: FLT-020 — one limit for the whole chain of redirects, not one per hop.
+#[tokio::test]
+async fn flt_020_the_header_limit_covers_every_redirect_hop() {
+    let a = three_sites().await;
+    a.set("github.test", 302, &a.url("cdn.test"));
+    a.set("cdn.test", 200, &published(10, 3));
+    // Each hop is inside the limit; both together aren't.
+    let hop = Duration::from_secs(3);
+    a.delay("github.test", hop, Duration::ZERO);
+    a.delay("cdn.test", hop, Duration::ZERO);
+    let tmp = tempfile::tempdir().unwrap();
+    let client = Client::new(Arc::new(Loopback), &[]).unwrap();
+    let f = limited_with(tmp.path(), client, Duration::from_secs(5));
+    let s = a.list("github.test");
+
+    assert_eq!(refreshed_soon(&f, &s).await, Outcome::Updated);
+    assert_eq!(a.asked(), ["github.test", "cdn.test", "gitlab.test"]);
+    assert_eq!(from_of(&f, &s), mirror("gitlab.test", true));
+    assert_no_response(&f);
+}
+
+/// Resolves to loopback, except that a lookup of a name starting `stuck` never ends.
+struct Stuck;
+
+impl Resolve for Stuck {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, String>> + Send + 'a>> {
+        Box::pin(async move {
+            if host.starts_with("stuck") {
+                std::future::pending::<()>().await;
+            }
+            Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
+        })
+    }
+}
+
+/// A server that takes connections and never says a word.
+async fn silent() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((sock, _)) = listener.accept().await {
+            held.push(sock);
+        }
+    });
+    addr
+}
+
+/// REQ: FLT-020 — the limit starts before the name lookup and covers the TLS handshake.
+#[tokio::test]
+async fn flt_020_the_header_limit_covers_the_name_lookup_and_tls() {
+    let mute = silent().await;
+    for url in [
+        "http://stuck.test/l/pro.txt".to_owned(),
+        format!("https://lists.test:{}/l/pro.txt", mute.port()),
+    ] {
+        let a = three_sites().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let client = Client::new(Arc::new(Stuck), &[]).unwrap();
+        let f = limited_with(tmp.path(), client, HEAD);
+        let mut s = a.list("github.test");
+        s.source = ListSource::Url(url.clone());
+
+        assert_eq!(refreshed_soon(&f, &s).await, Outcome::Updated, "{url}");
+        assert_eq!(a.asked(), ["gitlab.test"], "{url}");
+        assert_no_response(&f);
+    }
+}
+
+/// An HTTP `CONNECT` proxy that takes every tunnel to `to`.
+async fn connect_proxy(to: SocketAddr) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(sock.read_u8().await.ok()?);
+                }
+                sock.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.ok()?;
+                let mut server = tokio::net::TcpStream::connect(to).await.ok()?;
+                tokio::io::copy_bidirectional(&mut sock, &mut server)
+                    .await
+                    .ok()
+            });
+        }
+    });
+    port
+}
+
+/// REQ: FLT-020, OPS-004 — through an outbound proxy: a server that is silent behind it gives
+/// way to a mirror; a proxy that isn't reached in time doesn't, since every address goes
+/// through it (ADR-337 item 3).
+#[tokio::test]
+async fn flt_020_the_header_limit_through_a_proxy() {
+    let a = three_sites().await;
+    a.set("github.test", NO_ANSWER, "");
+    let proxied = |host: &str, port: u16| {
+        let proxy = Proxy::parse(&format!("http://{host}:{port}")).unwrap();
+        Client::new(Arc::new(Stuck), &[])
+            .unwrap()
+            .with_proxy(Some(proxy))
+    };
+    let s = a.list("github.test");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let port = connect_proxy(a.srv.addr).await;
+    let f = limited_with(tmp.path(), proxied("proxy.test", port), HEAD);
+    assert_eq!(refreshed_soon(&f, &s).await, Outcome::Updated);
+    assert_eq!(a.asked(), ["github.test", "gitlab.test"]);
+    assert_no_response(&f);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let f = limited_with(tmp.path(), proxied("stuck-proxy.test", port), HEAD);
+    let got = tokio::time::timeout(SOON, f.refresh_now(&s))
+        .await
+        .expect("Refresh now waited past the header limit");
+    let Outcome::Failed(why) = got else {
+        panic!("{got:?}");
+    };
+    assert!(why.starts_with("proxy stuck-proxy.test:"), "{why}");
+    assert!(why.contains("no response"), "{why}");
+    assert!(!why.contains("other addresses tried"), "{why}");
+}
+
+/// Resolves to loopback; the second lookup of a name starting `redirect-proxy` never ends
+/// (`fails`: it fails at once), so the proxy is lost between one redirect hop and the next.
+#[derive(Default)]
+struct SecondLookup {
+    seen: AtomicUsize,
+    fails: bool,
+}
+
+impl Resolve for SecondLookup {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, String>> + Send + 'a>> {
+        Box::pin(async move {
+            if host.starts_with("redirect-proxy") && self.seen.fetch_add(1, Ordering::SeqCst) == 1 {
+                if self.fails {
+                    return Err(format!("cannot resolve {host}"));
+                }
+                std::future::pending::<()>().await;
+            }
+            Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
+        })
+    }
+}
+
+/// REQ: FLT-020, OPS-004 — the limit is shared by all redirect hops, so it can run out while the
+/// proxy is being reached again for a later one. The proxy answered the hop before: that is an
+/// ordinary timeout, and a mirror is tried. A proxy that fails by itself there is still the
+/// proxy's failure.
+#[tokio::test]
+async fn flt_020_a_redirect_through_a_proxy_that_runs_out_of_time_tries_a_mirror() {
+    for fails in [false, true] {
+        let a = three_sites().await;
+        a.set("github.test", 302, &a.url("cdn.test"));
+        a.set("cdn.test", 200, &published(10, 3));
+        let port = connect_proxy(a.srv.addr).await;
+        let proxy = Proxy::parse(&format!("http://redirect-proxy.test:{port}")).unwrap();
+        let resolver = SecondLookup {
+            fails,
+            ..SecondLookup::default()
+        };
+        let client = Client::new(Arc::new(resolver), &[])
+            .unwrap()
+            .with_proxy(Some(proxy));
+        let tmp = tempfile::tempdir().unwrap();
+        let f = limited_with(tmp.path(), client, HEAD);
+        let s = a.list("github.test");
+
+        let got = refreshed_soon(&f, &s).await;
+        if fails {
+            let Outcome::Failed(why) = got else {
+                panic!("{got:?}");
+            };
+            assert!(why.starts_with("proxy redirect-proxy.test:"), "{why}");
+            assert!(!why.contains("other addresses tried"), "{why}");
+            assert_eq!(a.asked(), ["github.test"]);
+        } else {
+            assert_eq!(got, Outcome::Updated);
+            assert_eq!(a.asked(), ["github.test", "gitlab.test"]);
+            assert_eq!(from_of(&f, &s), mirror("gitlab.test", true));
+            assert_no_response(&f);
+        }
+    }
+}
+
+/// REQ: FLT-020, OPS-004 — a proxy that takes the connection and never opens the tunnel: still
+/// said to be at the proxy, and the other addresses are tried, as after the tunnel's own limit.
+#[tokio::test]
+async fn flt_020_the_header_limit_in_a_proxy_tunnel_names_the_proxy() {
+    let a = three_sites().await;
+    let mute = silent().await;
+    let proxy = Proxy::parse(&format!("http://proxy.test:{}", mute.port())).unwrap();
+    let client = Client::new(Arc::new(Loopback), &[])
+        .unwrap()
+        .with_proxy(Some(proxy));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = limited_with(tmp.path(), client, HEAD);
+
+    let got = refreshed_soon(&f, &a.list("github.test")).await;
+    let Outcome::Failed(why) = got else {
+        panic!("{got:?}");
+    };
+    assert!(why.starts_with("proxy proxy.test:"), "{why}");
+    assert!(why.contains("no response"), "{why}");
+    assert!(why.contains("other addresses tried"), "{why}");
 }

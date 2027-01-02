@@ -1121,7 +1121,11 @@ export interface paths {
          *     downloaded from this node (with `[filter]`'s size limit and timeout), or `rules` are taken
          *     as they are, then parsed as the compiler would. Answers with the rules found, the lines it
          *     couldn't use, and the time. Nothing is saved or compiled; the check is audited. `path`
-         *     lists are checked when saved. Needs the operator role (agents: `config:write:lists`).
+         *     lists are checked when saved. The draft's own `mirrors` are downloaded too, one at a time and
+         *     30 seconds for all of them together, and answered in `mirrors` by place and host; `ok` is
+         *     about `url` alone. More than 4 of them, or one that saving would refuse, is a 422 before
+         *     anything is downloaded. Needs the operator role (agents: `config:write:lists`; for an agent
+         *     no mirror is downloaded and `mirrors` is absent).
          */
         post: operations["check_list"];
         delete?: never;
@@ -2405,12 +2409,15 @@ export interface paths {
          *     timeout and refusal of link-local addresses, one attempt, without validators), or reads its
          *     file or rules, then makes a refresh's checks and parses it as the compiler would. Answers with
          *     `ok`, what a refresh would do now (`outcome`), the rules, the lines it couldn't use (up to 10,
-         *     with why), the size and the time, and the node that ran it. Nothing is stored and the list's
+         *     with why), the size and the time, and the node that ran it. For a list with mirrors,
+         *     `servedFrom` says where the copy in use came from (the check itself asks `url` only), and a
+         *     failed check of a list on another address's copy says so in `detail`. Nothing is stored and the list's
          *     state is unchanged. Runs where lists are downloaded: in a cluster, the primary (a replica asks
          *     it). A list that is off is checked too, and the answer says so (`enabled`). At most one check
          *     of a list every 10 seconds, and two checks or refreshes at once, per node (429 with
          *     `Retry-After`). Needs the operator role (agents: `config:write:lists`; an agent gets how many
-         *     lines couldn't be used and why, never text of the lines, nor why a download failed); audited
+         *     lines couldn't be used and why, never text of the lines, nor why a download failed, now or
+         *     when the copy in use was taken); audited
          *     as `list.check`. For a list read from a local file, only an administrator sees its lines and
          *     what went wrong reading it (ADR-180): anyone else is told only whether it worked.
          */
@@ -2451,7 +2458,8 @@ export interface paths {
          *     a cluster, the primary (a replica asks it). A list that is off is refreshed too (its copy is
          *     kept for when it's switched on). At most one refresh of a list every 10 seconds, and two
          *     checks or refreshes at once, per node (429 with `Retry-After`). If a refresh of the list was
-         *     already under way, the answer waits for it, at most a download's time limit and a minute: then
+         *     already under way, the answer waits for it, at most a download's time limit for each of the
+         *     list's addresses and a minute: then
          *     503 with `Retry-After: 30` (it goes on). Needs the operator role; agent tokens are refused (it
          *     is an operator's button). Audited as `list.refresh`. For a list read from a local file, only an
          *     administrator sees what went wrong reading it (ADR-180).
@@ -3735,7 +3743,7 @@ export interface paths {
          * @description `severe`: DNS is failing for some devices (every upstream of a group down, no node serving,
          *     SERVFAIL for 25% or more of the last 5 minutes' queries). `degraded`: DNS answers, but
          *     something needs a look (one upstream down, a cluster node unreachable or behind, a list
-         *     failing to download, devices rate-limited in the last 5 minutes, SERVFAIL for 5% or more, a
+         *     failing to download or using a mirror's copy for a day, devices rate-limited in the last 5 minutes, SERVFAIL for 5% or more, a
          *     data disk over 90% full). Each reason names its node and where to look in the web UI. In a
          *     cluster every node is asked; one that doesn't answer is listed in `missingNodes`. Each
          *     condition is judged over its own window (the circuit breaker, the last 5 minutes, the
@@ -5447,6 +5455,28 @@ export interface components {
             truncated: boolean;
             truncatedReason?: string | null;
         };
+        /**
+         * @description REQ: FLT-020, API-002 — one of a draft list's mirrors, as the pre-save check found it. The
+         *     address is named by its place and host only.
+         */
+        CheckMirror: {
+            /** @description Why not, without the address's path. */
+            error?: string | null;
+            /** @description Its host (and port), never more of the address. */
+            host: string;
+            /**
+             * Format: int32
+             * @description Its place in the draft's `mirrors`, from 0.
+             */
+            index: number;
+            /** @description It downloaded and has rules. */
+            ok: boolean;
+            /**
+             * Format: int64
+             * @description The rules found.
+             */
+            rules?: number | null;
+        };
         /** @description REQ: API-002 (T9.12) — a pre-save check of a draft upstream or list. */
         CheckResult: {
             /** @description What was seen: `answered NOERROR, 13 records` or `81,234 rules from 81,512 lines`. */
@@ -5458,6 +5488,11 @@ export interface components {
             elapsedMs: number;
             /** @description Why not (the server's or the parser's own message where there is one). */
             error?: string | null;
+            /**
+             * @description REQ: FLT-020 — lists with `mirrors` of their own: what each one gave when tried, in their
+             *     order. `ok` is about `url` alone. Not tried, and absent, for an agent.
+             */
+            mirrors?: components["schemas"]["CheckMirror"][];
             /** @description It works: the upstream answered, or the list downloaded and has rules. */
             ok: boolean;
             /**
@@ -7422,7 +7457,8 @@ export interface components {
              *     from the web UI or API was refused, so the node runs without them: degraded; its `path`
              *     parameter is the key path of the first error),
              *     `not_serving`, `node_down`,
-             *     `sync_lag`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,
+             *     `sync_lag`, `list_failing`, `list_stale`, `list_on_fallback` (a list has used a copy from
+             *     another address than its `url` for a day: degraded; `list`, `host`), `rate_limited`, `servfail_rate`, `disk_full`,
              *     `slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,
              *     `rollout_stuck`, `kubernetes_stale`, `kubernetes_table_missing` (a resolver pod turned
              *     ready without the cluster's workload table), `history_unavailable` (a node's history store fails:
@@ -9011,14 +9047,20 @@ export interface components {
         /** @description REQ: FLT-020 — the address that supplied the copy of a list in use. */
         ListServedFrom: {
             /**
-             * @description Why `url` didn't give the list, the last time another address answered. An agent gets
-             *     it without the text of any line.
+             * @description Why `url` didn't give the list, the last time another address answered. It can name an
+             *     address: an agent never gets it.
              */
             addressError?: string | null;
             /** @description It isn't the list's `url`: the copy was fetched there because `url` didn't give it. */
             fallback: boolean;
             /** @description The host of that address, never more of it. */
             host: string;
+            /**
+             * Format: int32
+             * @description For a fallback: the place of the serving address in the list's `mirrors`, from 0. Absent
+             *     when it isn't one of them, and from a node on an earlier version.
+             */
+            mirrorIndex?: number | null;
             /**
              * @description `primary` (where the list's author publishes first; also any address TelltaleDNS knows
              *     nothing about) or `mirror`. The list's own `url` can be a mirror.

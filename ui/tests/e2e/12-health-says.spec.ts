@@ -37,6 +37,7 @@ const REASONS: [string, Record<string, number | string>, string][] = [
   ['cert_expired', { kind: 'web_ui', target: '192.0.2.1:8053', days: 3 }, 'The certificate for 192.0.2.1:8053 expired 3 days ago'],
   ['list_failing', { list: 'ads-one' }, 'List ads-one fails to download'],
   ['list_stale', { list: 'ads-one', days: 9 }, "List ads-one hasn't changed in 9 days"],
+  ['list_on_fallback', { list: 'ads-one', host: 'mirror.example' }, 'List ads-one has used a copy from mirror.example, not from its own address, for over a day'],
   ['kubernetes_stale', { seconds: 600 }, "The Kubernetes workload table hasn't updated for 10m"],
   ['kubernetes_table_missing', { seconds: 125 }, 'No Kubernetes workload table has come from the cluster for 2m'],
   ['node_down', { node: 'beta', seconds: 125 }, "beta hasn't been heard from for 2m"],
@@ -120,6 +121,8 @@ test('obs_040 api_012 every supporting check is written from its code', () => {
   expect(ck('certificates_none')).toBe('No certificate to watch');
   expect(ck('lists_current')).toBe('Every list updates');
   expect(ck('lists_failing', { failing: 2, stale: 1 })).toBe('2 lists fail to update, 1 stopped changing');
+  expect(ck('lists_on_fallback', { count: 1 })).toBe('1 list has used another address than its own for over a day');
+  expect(ck('lists_on_fallback', { count: 2 })).toBe('2 lists have used another address than their own for over a day');
   expect(ck('storage', { diskUsedPct: 61.5, openErrors: 0, writeErrors: 2, readErrors: 1 })).toBe('Fullest data disk: 61.5%; history store errors since start: 0 open, 2 write, 1 read');
   expect(ck('storage', { openErrors: 0, writeErrors: 0, readErrors: 0 })).toBe('History store errors since start: 0 open, 0 write, 0 read');
   expect(ck('listeners', { failing: 1, probes: 4 })).toBe('1 of 4 listener checks failing');

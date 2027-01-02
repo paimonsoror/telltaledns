@@ -4294,6 +4294,7 @@ impl Backend for ApiBackend {
             stored_refused: stored_refused.as_deref(),
             // REQ: OBS-015, OBS-003 (ADR-297) — its query log can't be written.
             query_log: self.src.qlog.as_ref().and_then(|q| q.failing_now()),
+            now_s: crate::pipeline::unix_now(),
         });
         // REQ: FLT-005, CLU-002 (ADR-220) — its groups follow another site than `[cluster] site` says.
         reasons.extend(crate::site_scope::reasons(
@@ -4800,6 +4801,7 @@ impl Backend for ApiBackend {
     fn check_list(
         &self,
         body: serde_json::Value,
+        try_mirrors: bool,
     ) -> telltale_api::BoxFuture<Result<telltale_api::model::CheckResult, Problem>> {
         let cfg = self.src.config.load_full();
         // REQ: API-002, FLT-004 (ADR-261) — as for an upstream, above.
@@ -4808,7 +4810,7 @@ impl Backend for ApiBackend {
             Err(e) => return Box::pin(async move { Err(e) }),
         };
         Box::pin(async move {
-            match crate::checks::list(&cfg, body).await {
+            match crate::checks::list(&cfg, body, try_mirrors).await {
                 Ok(mut r) => {
                     restored.scrub_check(&mut r);
                     Ok(r)
@@ -4829,8 +4831,8 @@ impl Backend for ApiBackend {
         Box::pin(crate::list_now::run(Arc::clone(&self.src), w))
     }
 
-    fn list_now_deadline(&self) -> std::time::Duration {
-        crate::list_now::deadline(&self.src.config.load())
+    fn list_now_deadline(&self, name: &str, refresh: bool) -> std::time::Duration {
+        crate::list_now::deadline(&self.src.config.load(), name, refresh)
     }
 
     // REQ: OBS-024 (T13.1) — a candidate shared configuration against the one in effect, over
@@ -9005,6 +9007,39 @@ fn mute_expiry(body: Option<&serde_json::Value>) -> Result<(), Problem> {
         })
 }
 
+/// REQ: FLT-020, API-002 — refuses the list `name` as written (`after`) when
+/// [`telltale_config::mirrors::mirror_problems`] finds something it didn't find before the write.
+/// It compares what is found, not which addresses are new: of two spellings of one address the
+/// later is named, which after a reorder or a changed `url` can be one the list already had.
+fn new_mirrors_guard(
+    name: &str,
+    before: &telltale_config::Config,
+    after: &telltale_config::Config,
+) -> Result<(), Problem> {
+    let find = |c: &telltale_config::Config| c.list.iter().position(|l| l.name.as_str() == name);
+    let Some(at) = find(after) else {
+        return Ok(());
+    };
+    let found = |l: &telltale_config::FilterList| {
+        let mirrors = l.mirrors.as_deref().unwrap_or_default();
+        telltale_config::mirrors::mirror_problems(l)
+            .into_iter()
+            .filter_map(|(i, why)| Some((i, mirrors.get(i)?.clone(), why)))
+            .collect::<Vec<_>>()
+    };
+    let had = find(before).map_or_else(Vec::new, |i| found(&before.list[i]));
+    let refused: Vec<String> = found(&after.list[at])
+        .into_iter()
+        .filter(|(_, m, why)| !had.iter().any(|(_, n, w)| n == m && w == why))
+        .map(|(i, _, why)| format!("list[{at}].mirrors[{i}]: {why}"))
+        .collect();
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(Problem::new(Code::InvalidConfig, refused.join("; ")))
+    }
+}
+
 /// ADR-069 — one kind's change: returns (the entry before, the body to store).
 fn override_step<T>(
     name: &str,
@@ -10228,6 +10263,11 @@ fn plan_override(
             };
             Problem::new(Code::InvalidConfig, errs.join("; "))
         })?;
+    // REQ: FLT-020, API-002 — a write adds no mirror that could never be fetched. One the list has
+    // already is kept: an earlier version took it, and the list must stay writable.
+    if w.kind == ManagedKind::List && w.body.is_some() {
+        new_mirrors_guard(&name, before_cfg, &merged)?;
+    }
     // REQ: DNS-018, API-002 (ADR-284) — the zone's records are read as the reload reads them (a
     // value of the type, a CNAME alone at its name), so a record that wouldn't load is refused
     // here, before anything is stored.

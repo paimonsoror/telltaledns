@@ -2976,6 +2976,7 @@ mod tests {
             unrouted_without_upstream: false,
             stored_refused: None,
             query_log: None,
+            now_s: 0,
         };
         crate::health::local_reasons(&l)
             .into_iter()
@@ -3845,6 +3846,11 @@ mod tests {
             None,
             "the lists whose download fails alert as `list_failing`",
         ),
+        (
+            "list_on_fallback",
+            None,
+            "a new alert kind would be a value older cluster nodes refuse; the chart alerts on `telltale_list_fallback_in_use`",
+        ),
     ];
 
     /// REQ: OBS-010, OBS-015 (ADR-278) — every Health reason has an alert kind or a reason why it
@@ -3871,7 +3877,7 @@ mod tests {
             "every reason code is in REASON_ALERTS (an alert kind, or the reason it has none)"
         );
         let covered = REASON_ALERTS.iter().filter(|(_, k, _)| k.is_some()).count();
-        assert_eq!((covered, REASON_ALERTS.len() - covered), (14, 13));
+        assert_eq!((covered, REASON_ALERTS.len() - covered), (14, 14));
         for (code, kind, why) in REASON_ALERTS {
             match kind {
                 Some(k) if kind_code(*k) == *code => {}

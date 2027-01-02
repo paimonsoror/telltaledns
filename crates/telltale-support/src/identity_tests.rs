@@ -973,3 +973,34 @@ fn ops_011_a_service_id_and_the_overflow_label_are_not_lists() {
     let text = "svc-youtube and other things";
     assert_eq!(r.text(text), text);
 }
+
+// REQ: FLT-020, OPS-011 (ADR-341) — at `strict` the health reason of a list on a mirror names it
+// neither in its words nor in its parameters.
+#[test]
+fn flt_020_a_strict_package_replaces_the_list_name_of_a_mirror_reason() {
+    let mut known = Known::new();
+    known.current_list("zorblat-deny");
+    let view = serde_json::json!({
+        "reasons": [{
+            "code": "list_on_fallback",
+            "summary": "list zorblat-deny has used a copy from codeberg.org, not from its own address, for over a day",
+            "params": { "list": "zorblat-deny", "host": "codeberg.org" },
+        }],
+    });
+    learn_value(&mut known, &view);
+    let mut r = red(Level::Strict, &known);
+    let mut strict = view.clone();
+    redact_value(&mut r, &mut strict);
+    let text = r.text(&strict.to_string());
+    assert!(!text.contains("zorblat"), "{text}");
+    let out: Value = serde_json::from_str(&text).unwrap();
+    let name = out["reasons"][0]["params"]["list"].as_str().unwrap();
+    assert!(name.starts_with("list-"), "{text}");
+    assert!(
+        out["reasons"][0]["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("list {name} has used a copy from ")),
+        "{text}"
+    );
+}

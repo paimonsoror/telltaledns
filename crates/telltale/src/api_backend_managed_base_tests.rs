@@ -6715,3 +6715,74 @@ async fn flt_020_a_mirrors_edit_shows_in_the_change() {
     assert_eq!(before.get("mirrors"), None, "{before}");
     assert_eq!(after.get("mirrors"), Some(&mirrors), "{after}");
 }
+
+/// REQ: FLT-020, API-002, OPS-005 — a write adds no mirror that could never be fetched; one that
+/// an earlier version stored stays in effect, and its list can still be changed.
+#[tokio::test]
+async fn flt_020_a_write_adds_no_unusable_mirror_and_keeps_a_stored_one() {
+    let n = Node::standalone(config(REMOVABLE));
+    let url = "https://lists.example/a.txt";
+    let stored = "https://:443/sekrit.txt";
+    let e = n
+        .write(
+            ManagedKind::List,
+            "mine",
+            Some(json!({ "url": url, "mirrors": [stored] })),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, telltale_api::problem::Code::InvalidConfig, "{e:?}");
+    let said = e.detail.clone();
+    assert!(
+        said.contains("mirrors[0]") && !said.contains("sekrit"),
+        "{said}"
+    );
+
+    // As an earlier version stored it.
+    n.store(
+        crate::managed::LIST,
+        "mine",
+        &json!({ "name": "mine", "url": url, "mirrors": [stored] }),
+    );
+    assert!(
+        crate::managed::merge(&config(REMOVABLE), &crate::managed::entries(n.auth.state())).is_ok(),
+        "an upgrade keeps everything saved in the UI"
+    );
+    n.write(
+        ManagedKind::List,
+        "mine",
+        Some(json!({ "url": url, "mirrors": [stored], "enabled": false })),
+    )
+    .await
+    .unwrap();
+    let e = n
+        .write(
+            ManagedKind::List,
+            "mine",
+            Some(json!({ "url": url, "mirrors": [stored, "https://LISTS.example/a.txt"] })),
+        )
+        .await
+        .unwrap_err();
+    assert!(e.detail.contains("mirrors[1]"), "{e:?}");
+
+    // A second spelling put before the stored one, or `url` moved onto a mirror's spelling, is
+    // refused too, although the address named is one the list already had.
+    let good = "https://b.example/x.txt";
+    n.write(
+        ManagedKind::List,
+        "mine",
+        Some(json!({ "url": url, "mirrors": [good] })),
+    )
+    .await
+    .unwrap();
+    for body in [
+        json!({ "url": url, "mirrors": ["https://B.Example/x.txt", good] }),
+        json!({ "url": "https://B.Example/x.txt", "mirrors": [good] }),
+    ] {
+        let e = n
+            .write(ManagedKind::List, "mine", Some(body))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, telltale_api::problem::Code::InvalidConfig, "{e:?}");
+    }
+}

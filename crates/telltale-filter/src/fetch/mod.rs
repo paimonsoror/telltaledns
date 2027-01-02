@@ -163,6 +163,10 @@ pub enum Outcome {
     Held(String),
 }
 
+/// REQ: FLT-020 (ADR-337) — how long a list with other addresses waits for one of them to start
+/// answering (`[filter] fetch_timeout_secs` when that is less).
+const HEADER_LIMIT: Duration = Duration::from_secs(30);
+
 /// How many times one refresh may ask a URL list's source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Attempts {
@@ -266,6 +270,8 @@ pub struct Fetcher {
     /// will send when it ends: another refresh of a list that is refreshing (the schedule's,
     /// `SIGUSR1`'s, or Refresh now) waits for that one instead of downloading the list again.
     flights: Mutex<HashMap<String, watch::Receiver<Option<Outcome>>>>,
+    /// [`HEADER_LIMIT`], shorter in tests.
+    header_limit: Duration,
 }
 
 /// Takes a list's refresh off [`Fetcher::flights`] when it ends, or when it is stopped half way
@@ -297,7 +303,16 @@ impl Fetcher {
             started: unix_now(),
             rescheduled: Notify::new(),
             flights: Mutex::new(HashMap::new()),
+            header_limit: HEADER_LIMIT,
         }
+    }
+
+    /// A shorter [`HEADER_LIMIT`], for tests.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_header_limit(mut self, limit: Duration) -> Self {
+        self.header_limit = limit;
+        self
     }
 
     /// REQ: OPS-004, FLT-004 (ADR-240) — updates the outbound proxy used by future downloads.
@@ -590,7 +605,7 @@ impl Fetcher {
         match &spec.source {
             ListSource::Url(url) => {
                 let tries = 0..self.tries(attempts);
-                self.download(&spec.name, url, cond, spec.max_bytes, tries)
+                self.download(spec, url, cond, tries)
                     .await
                     .map_err(|m| m.message)
             }
@@ -739,6 +754,9 @@ impl Fetcher {
         let same = meta.is_copy_of(url);
         // What the list's error shows a Refresh now would take; set again below if it still does.
         let shown = meta.size_refused.take();
+        // What was passed over at an address the list no longer has.
+        meta.passed_over
+            .retain(|p| others.iter().any(|f| f.url == p.url));
         if !is_copy_of_list(spec, meta, url) {
             meta.url_published = None;
         }
@@ -762,9 +780,7 @@ impl Fetcher {
         } else {
             all
         };
-        let answer = self
-            .download(&spec.name, url, &cond, spec.max_bytes, 0..first)
-            .await;
+        let answer = self.download(spec, url, &cond, 0..first).await;
         let own = self
             .take_own(spec, url, meta, &cond, answer, trigger, now)
             .await;
@@ -784,9 +800,7 @@ impl Fetcher {
         };
         // A list with no copy yet: `url` gets the rest of its retries too.
         if !meta.has_content() && own.retryable && first < all {
-            let answer = self
-                .download(&spec.name, url, &cond, spec.max_bytes, first..all)
-                .await;
+            let answer = self.download(spec, url, &cond, first..all).await;
             if let Ok(got) = self
                 .take_own(spec, url, meta, &cond, answer, trigger, now)
                 .await
@@ -930,7 +944,12 @@ impl Fetcher {
                     if let Some((new, stored)) = older_than_stored(meta, &data, now)
                         && !url_is_current(meta, new, spec.refresh, now)
                     {
-                        meta.url_published = meta.url_published.max(Some(new));
+                        // Only the first date seen at `url` can be new here (a later one is no
+                        // newer than what is recorded), and only a list's counts: an error body
+                        // with a date in it is not something `url` published.
+                        if meta.url_published.is_none() && self.is_usable(data).await {
+                            meta.url_published = Some(new);
+                        }
                         return Err(Own {
                             why: older_at_url(new, stored),
                             older: Some((new, stored)),
@@ -938,12 +957,13 @@ impl Fetcher {
                         });
                     }
                 }
-                meta.url_published = meta.url_published.max(published);
                 match self.accept(spec, meta, same_list, data, now).await {
                     Ok(outcome) => {
                         // A held body keeps the stored copy's validators, so the next conditional
-                        // GET fetches it again rather than answering 304.
+                        // GET fetches it again rather than answering 304. Nor does it count as
+                        // published by `url` yet: its second look would find it no newer.
                         if !matches!(outcome, Outcome::Held(_)) {
+                            meta.url_published = meta.url_published.max(published);
                             url.clone_into(&mut meta.source);
                             meta.content_url = Some(url.to_owned());
                             meta.etag = etag;
@@ -978,6 +998,17 @@ impl Fetcher {
         }
     }
 
+    /// Whether `data` is a list with at least one rule. Off the runtime, as [`Self::accept`] is.
+    async fn is_usable(&self, data: Vec<u8>) -> bool {
+        let max_invalid = self.settings.max_invalid_percent;
+        tokio::task::spawn_blocking(move || {
+            sanity_check(&data).is_ok()
+                && mirror::inspect(&data, max_invalid).is_ok_and(|found| found.rules > 0)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     /// One request to another address than `url`, and what its answer makes of the list.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one answer after the other
     async fn try_other(
@@ -1002,9 +1033,7 @@ impl Fetcher {
             about_seen,
             cond,
         } = question(meta, f, against.as_deref(), supplied, cached);
-        let answer = self
-            .download(&spec.name, &f.url, &cond, spec.max_bytes, 0..1)
-            .await;
+        let answer = self.download(spec, &f.url, &cond, 0..1).await;
         let (data, etag, last_modified) = match answer {
             Ok(Response::NotModified) if !cond.is_empty() => {
                 let Some(seen) = seen.filter(|_| about_seen) else {
@@ -1164,6 +1193,8 @@ impl Fetcher {
         meta.rules = Some(facts.rules);
         meta.published = facts.published;
         meta.last_changed = Some(now);
+        // Everything passed over was judged against the copy replaced here.
+        meta.passed_over.clear();
         came_from_other(meta, url, &from, own_error, now);
         meta.mirror_etag = etag;
         meta.mirror_last_modified = last_modified;
@@ -1264,18 +1295,23 @@ impl Fetcher {
     /// backoff), ending early at a failure that asking again can't change.
     async fn download(
         &self,
-        name: &str,
+        spec: &ListSpec,
         url: &str,
         cond: &Conditional,
-        max_bytes: u64,
         tries: std::ops::Range<u32>,
     ) -> Result<Response, Missed> {
+        // REQ: FLT-020 (ADR-337) — a list with somewhere else to go doesn't wait the whole
+        // timeout for an address to start answering; the download itself keeps all of it. A
+        // timeout that is no longer than the limit says so itself.
+        let header_limit = (!spec.addresses.fallbacks.is_empty()
+            && self.header_limit < self.settings.timeout)
+            .then_some(self.header_limit);
         let mut last = Missed::default();
         for attempt in tries {
             if attempt > 0 {
                 let delay = backoff(self.settings.backoff, attempt);
                 debug!(
-                    list = name,
+                    list = %spec.name,
                     attempt,
                     ?delay,
                     "retrying list download: {}",
@@ -1283,9 +1319,10 @@ impl Fetcher {
                 );
                 tokio::time::sleep(delay).await;
             }
-            match tokio::time::timeout(self.settings.timeout, self.client.get(url, cond, max_bytes))
-                .await
-            {
+            let get = self
+                .client
+                .get_with_header_limit(url, cond, spec.max_bytes, header_limit);
+            match tokio::time::timeout(self.settings.timeout, get).await {
                 Ok(Ok(resp)) => return Ok(resp),
                 Ok(Err(HttpError {
                     message,

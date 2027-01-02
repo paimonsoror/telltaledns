@@ -149,14 +149,9 @@
   // REQ: FLT-020 — lists whose own address didn't give the copy in use.
   const onFallback = $derived(lists.filter((l) => l.enabled && l.servedFrom?.fallback).length);
   const servedText = (s: S['ListServedFrom']) => (s.role === 'mirror' ? t('Mirror: {host}', { host: s.host }) : t('Primary: {host}', { host: s.host }));
-  // REQ: FLT-020 — which of the row's mirrors gave the copy in use, or -1. The API names that address by its host
-  // only: with two mirrors on one host, neither is marked.
-  function mirrorInUse(l: S['ListInfo']): number {
-    const from = l.servedFrom;
-    if (!l.enabled || !from?.fallback) return -1;
-    const on = (l.mirrors ?? []).flatMap((m, i) => (m.split('/')[2] === from.host ? [i] : []));
-    return on.length === 1 ? on[0] : -1;
-  }
+  // REQ: FLT-020 — which of the row's mirrors gave the copy in use, by its place, or -1 (a node on an earlier version
+  // doesn't say: nothing is marked).
+  const mirrorInUse = (l: S['ListInfo']) => (l.enabled && l.servedFrom?.fallback ? (l.servedFrom.mirrorIndex ?? -1) : -1);
   const presetOptions = $derived<PresetOption[]>(
     presets.map((p) => ({
       name: p.name,
@@ -242,21 +237,31 @@
       if (r.outcome === 'held') return t('It downloads, but a refresh would hold it for a second look:');
       return t("Doesn't work:");
     }
+    // REQ: FLT-020 — it worked, from another address. That doesn't say the list's own failed: it may only be behind.
+    if (fellBack(r) && r.servedFrom)
+      return r.servedFrom.addressError
+        ? t('Refreshed from {host}; its own address:', { host: r.servedFrom.host })
+        : t('Refreshed from {host}, not from its own address.', { host: r.servedFrom.host });
     if (r.outcome === 'updated') return t('Refreshed: new content stored, and the filter is compiled again with it.');
     if (r.outcome === 'unchanged') return t('Refreshed: the stored copy is current.');
     if (r.outcome === 'held') return t('Held for a second look; the previous copy stays in use:');
     return t('The refresh failed:');
   }
-  const nowTone = (r: S['ListNowResult']) => (r.ok ? 'ok' : r.outcome === 'held' ? 'warn' : 'bad');
+  const fellBack = (r: S['ListNowResult']) => r.op === 'refresh' && r.ok && !!r.servedFrom?.fallback;
+  const nowTone = (r: S['ListNowResult']) => (fellBack(r) ? 'warn' : r.ok ? 'ok' : r.outcome === 'held' ? 'warn' : 'bad');
   // REQ: API-002 (T9.12) — download and parse the draft list before saving it.
   const tryList = {
     label: t('Test it'),
     run: async (b: Record<string, unknown>) => {
       const r = await api.checkList(b);
       const notes = r.warnings.length ? ` ${t("Lines it can't use: {lines}", { lines: r.warnings.slice(0, 3).join('; ') })}` : '';
+      // REQ: FLT-020 — what each of the draft's mirrors gave, by place and host (a node on an earlier version says
+      // nothing of them).
+      const tried = (r.mirrors ?? []).map((m) => `${m.index + 1}. ${m.host}: ${m.ok ? tn('{n} rule', '{n} rules', m.rules ?? 0, { n: num(m.rules ?? 0) }) : m.error}`);
+      const mirrors = tried.length ? ` ${t('Mirrors: {results}.', { results: tried.join('; ') })}` : '';
       return r.ok
-        ? { ok: true, text: t('Works: {detail}, in {ms} ms.{notes}', { detail: r.detail, ms: r.elapsedMs, notes }) }
-        : { ok: false, text: t("Doesn't work: {error}.{notes}", { error: r.error ?? r.detail, notes }) };
+        ? { ok: true, warn: r.mirrors?.some((m) => !m.ok), text: t('Works: {detail}, in {ms} ms.{notes}', { detail: r.detail, ms: r.elapsedMs, notes }) + mirrors }
+        : { ok: false, text: t("Doesn't work: {error}.{notes}", { error: r.error ?? r.detail, notes }) + mirrors };
     },
   };
 </script>
@@ -306,13 +311,11 @@
               <tr class:off={!l.enabled}>
                 <td>
                   <strong translate="no">{l.name}</strong>{#if !l.enabled} <span class="badge">{words.off}</span>{/if}{#if l.mode === 'shadow'} <span class="badge info" title={words.shadowTip}>{words.shadow}</span>{/if}
-                  <!-- REQ: FLT-020 — primary or mirror, for a list with more than one address. -->
-                  {#if l.servedFrom} <span class="badge {l.servedFrom.fallback ? 'warn' : 'info'}" data-testid="list-served-from">{servedText(l.servedFrom)}</span>{/if}
+                  <!-- REQ: FLT-020 — primary or mirror, for a list with more than one address. A list that is off has no copy in use. -->
+                  {#if l.enabled && l.servedFrom} <span class="badge {l.servedFrom.fallback ? 'warn' : 'info'}" data-testid="list-served-from">{servedText(l.servedFrom)}</span>{/if}
                   {#if advanced}<div class="muted small src" translate="no">{l.source}</div>{/if}
-                  {#if l.servedFrom?.fallback}
+                  {#if l.enabled && l.servedFrom?.fallback}
                     <div class="small warn-text" data-testid="list-fallback">{t('Using {host} instead; switched {when}.', { host: l.servedFrom.host, when: ago(l.servedFrom.sinceUnixSeconds) })}{#if l.servedFrom.addressError}{' '}{t('Its own address:')} <span translate="no">{l.servedFrom.addressError}</span>{/if}</div>
-                  {:else if l.servedFrom?.addressError && !l.error}
-                    <div class="small warn-text" data-testid="list-own-address">{t('Its own address:')} <span translate="no">{l.servedFrom.addressError}</span></div>
                   {/if}
                   {#if advanced && l.servedFrom && l.publishedUnixSeconds}<div class="muted small" data-testid="list-published">{t('List published {when}', { when: ago(l.publishedUnixSeconds) })}</div>{/if}
                   {#if l.error}<div class="small err" translate="no">{l.error}</div>{/if}
@@ -372,9 +375,11 @@
                       {:else if nowResult[l.name]}
                         {@const r = nowResult[l.name] as S['ListNowResult']}
                         <div class="notice small {nowTone(r)}" data-testid="list-now-notice">
-                          <p>{nowText(r)}{#if r.error} <span translate="no" data-testid="list-now-error">{r.error}</span>{/if}</p>
+                          <!-- Svelte drops the space a block starts with: it is written out. -->
+                          <p>{nowText(r)}{#if r.error}{' '}<span translate="no" data-testid="list-now-error">{r.error}</span>{/if}{#if fellBack(r) && r.servedFrom?.addressError}{' '}<span translate="no">{r.servedFrom.addressError}</span>{/if}</p>
                           <p class="muted"><T ctx="lists" msg={'In {ms} ms, on <b>{node}</b>.'} params={{ ms: num(r.elapsedMs), node: r.node }}>{#snippet b(x: string)}<span class="mono" translate="no" data-testid="list-now-node">{x}</span>{/snippet}</T></p>
-                          {#if r.servedFrom}<p class="muted" data-testid="list-now-served">{servedText(r.servedFrom)}</p>{/if}
+                          <!-- REQ: FLT-020 — of a refresh only: a check asks the list's own address, whatever the copy in use came from. -->
+                          {#if r.op === 'refresh' && r.servedFrom}<p class="muted" data-testid="list-now-served">{servedText(r.servedFrom)}</p>{/if}
                           {#if r.detail}<p class="muted" translate="no">{r.detail}</p>{/if}
                           {#if r.warnings?.length}<p class="muted"><T ctx="lists" msg={"Lines it can't use: <span>{lines}</span>"} params={{ lines: r.warnings.slice(0, 3).join('; ') }}>{#snippet span(x: string)}<span translate="no" data-testid="list-now-warnings">{x}</span>{/snippet}</T></p>{/if}
                         </div>

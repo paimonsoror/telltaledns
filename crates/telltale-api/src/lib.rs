@@ -327,8 +327,9 @@ pub trait Backend: Send + Sync + 'static {
     fn check_list(
         &self,
         body: serde_json::Value,
+        try_mirrors: bool,
     ) -> BoxFuture<Result<model::CheckResult, Problem>> {
-        let _ = body;
+        let _ = (body, try_mirrors);
         Box::pin(async { Err(Problem::unavailable("checks aren't available on this node")) })
     }
     /// REQ: FLT-004, API-002 (ADR-206) — Check now (`w.refresh` false: download the configured
@@ -339,10 +340,12 @@ pub trait Backend: Send + Sync + 'static {
         let _ = w;
         Box::pin(async { Err(Problem::unavailable("lists aren't downloaded on this node")) })
     }
-    /// REQ: FLT-004 (ADR-206) — the longest a Check now or Refresh now takes: one download's time
-    /// limit and a margin. A replica waits this long for the primary's answer (`[filter]` is
-    /// shared, so a replica's limit is the primary's).
-    fn list_now_deadline(&self) -> std::time::Duration {
+    /// REQ: FLT-004 (ADR-206), FLT-020 — the longest a Check now or Refresh now of the list
+    /// `name` takes: one download's time limit for a check, one for each of the list's addresses
+    /// for a refresh, and a margin. A replica waits this long for the primary's answer (the lists
+    /// and `[filter]` are shared, so a replica's limit is the primary's).
+    fn list_now_deadline(&self, name: &str, refresh: bool) -> std::time::Duration {
+        let _ = (name, refresh);
         std::time::Duration::from_secs(180)
     }
     /// REQ: CLU-002 (ADR-125) — what this node calls the device at `ip` (its configured name,
@@ -2087,7 +2090,7 @@ async fn system_info(State(b): State<Shared>) -> Json<SystemInfo> {
 /// `severe`: DNS is failing for some devices (every upstream of a group down, no node serving,
 /// SERVFAIL for 25% or more of the last 5 minutes' queries). `degraded`: DNS answers, but
 /// something needs a look (one upstream down, a cluster node unreachable or behind, a list
-/// failing to download, devices rate-limited in the last 5 minutes, SERVFAIL for 5% or more, a
+/// failing to download or using a mirror's copy for a day, devices rate-limited in the last 5 minutes, SERVFAIL for 5% or more, a
 /// data disk over 90% full). Each reason names its node and where to look in the web UI. In a
 /// cluster every node is asked; one that doesn't answer is listed in `missingNodes`. Each
 /// condition is judged over its own window (the circuit breaker, the last 5 minutes, the
@@ -2899,11 +2902,11 @@ async fn lists(
             for m in &mut l.mirrors {
                 *m = secret_fields::hide_url_credentials(m);
             }
-            if agent
-                && let Some(from) = &mut l.served_from
-                && let Some(e) = &from.address_error
-            {
-                from.address_error = Some(config_api::error_without_text(e));
+            // REQ: AGT-009 — why `url` didn't give the copy in use can name an address (refused,
+            // timed out, a redirect's): an agent gets the host that did, never that, as from
+            // Check now.
+            if agent && let Some(from) = &mut l.served_from {
+                from.address_error = None;
             }
         }
         Ok(items)

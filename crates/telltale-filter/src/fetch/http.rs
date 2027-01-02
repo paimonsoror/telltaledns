@@ -19,6 +19,7 @@ use hyper_util::rt::TokioIo;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};
 use tokio::net::TcpStream;
+use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
 use super::proxy::{ProxyFailure, failure_kind};
@@ -369,11 +370,29 @@ impl Client {
         cond: &Conditional,
         max_bytes: u64,
     ) -> Result<Response, HttpError> {
+        self.get_with_header_limit(url, cond, max_bytes, None).await
+    }
+
+    /// [`Client::get`], which also fails (retryable) if the final response's headers aren't there
+    /// within `header_limit`: one span from before the first name lookup, over connect, TLS, the
+    /// proxy's tunnel and every redirect hop. The body isn't bounded by it.
+    pub(super) async fn get_with_header_limit(
+        &self,
+        url: &str,
+        cond: &Conditional,
+        max_bytes: u64,
+        header_limit: Option<Duration>,
+    ) -> Result<Response, HttpError> {
+        let mut headers_by = header_limit.map(|limit| HeadersBy {
+            at: Instant::now() + limit,
+            limit,
+            redirected: false,
+        });
         let mut uri: Uri = url
             .parse()
             .map_err(|e| HttpError::fatal(format!("invalid URL: {e}")))?;
         for _ in 0..=MAX_REDIRECTS {
-            match self.get_once(&uri, cond, max_bytes).await? {
+            match self.get_once(&uri, cond, max_bytes, headers_by).await? {
                 Step::Done(r) => return Ok(r),
                 Step::Redirect(location) => {
                     let next = resolve_location(&uri, &location)?;
@@ -383,6 +402,9 @@ impl Client {
                         )));
                     }
                     uri = next;
+                    if let Some(h) = &mut headers_by {
+                        h.redirected = true;
+                    }
                 }
             }
         }
@@ -396,6 +418,7 @@ impl Client {
         uri: &Uri,
         cond: &Conditional,
         max_bytes: u64,
+        headers_by: Option<HeadersBy>,
     ) -> Result<Step, HttpError> {
         let https = match uri.scheme_str() {
             Some("https") => true,
@@ -412,7 +435,7 @@ impl Client {
             .ok_or_else(|| HttpError::fatal("URL has no host"))?;
         let bare_host = host.trim_start_matches('[').trim_end_matches(']');
         let port = uri.port_u16().unwrap_or(if https { 443 } else { 80 });
-        let (tcp, proxied) = self.connect(bare_host, port).await?;
+        let (tcp, proxied) = self.connect(bare_host, port, headers_by).await?;
 
         let path = uri.path_and_query().map_or("/", |p| p.as_str());
         let host_hdr = host_header(bare_host, uri.port_u16());
@@ -431,17 +454,20 @@ impl Client {
             .body(Empty::<Bytes>::new())
             .map_err(|e| HttpError::fatal(format!("bad request: {e}")))?;
 
-        let resp = if https {
-            let name = self.tls_name(bare_host)?;
-            let tls = self
-                .tls
-                .connect(name, tcp)
-                .await
-                .map_err(|e| tls_failed(bare_host, &e, proxied))?;
-            send(TokioIo::new(tls), req).await?
-        } else {
-            send(TokioIo::new(tcp), req).await?
-        };
+        let resp = by(headers_by, async {
+            if https {
+                let name = self.tls_name(bare_host)?;
+                let tls = self
+                    .tls
+                    .connect(name, tcp)
+                    .await
+                    .map_err(|e| tls_failed(bare_host, &e, proxied))?;
+                send(TokioIo::new(tls), req).await
+            } else {
+                send(TokioIo::new(tcp), req).await
+            }
+        })
+        .await?;
 
         let status = resp.status();
         let header = |name| {
@@ -544,7 +570,7 @@ impl Client {
             .ok_or_else(|| HttpError::fatal("URL has no host"))?;
         let bare_host = host.trim_start_matches('[').trim_end_matches(']');
         let port = uri.port_u16().unwrap_or(if https { 443 } else { 80 });
-        let (tcp, proxied) = self.connect(bare_host, port).await?;
+        let (tcp, proxied) = self.connect(bare_host, port, None).await?;
         let path = uri.path_and_query().map_or("/", |p| p.as_str());
         let host_hdr = host_header(bare_host, uri.port_u16());
         let mut out = Request::builder().method(parts.method).uri(path);
@@ -572,7 +598,12 @@ impl Client {
     }
 
     /// The stream to `host:port`, and whether it goes through the proxy.
-    async fn connect(&self, host: &str, port: u16) -> Result<(TcpStream, bool), HttpError> {
+    async fn connect(
+        &self,
+        host: &str,
+        port: u16,
+        headers_by: Option<HeadersBy>,
+    ) -> Result<(TcpStream, bool), HttpError> {
         // REQ: OPS-004 (ADR-240) — through the configured proxy, which resolves a destination
         // name itself (so no lookup of it leaks here). A literal link-local target is still
         // refused; a name is left to the proxy, as a SOCKS5 proxy may resolve what this host
@@ -594,32 +625,53 @@ impl Client {
                 )));
             }
             // REQ: OPS-004 (ADR-332) — a proxy that can't be reached is said to be the proxy.
-            let tcp = self
-                .connect_direct(proxy.host(), proxy.port(), false)
-                .await
-                .map_err(|mut e| {
-                    e.message = format!("proxy {}: {}", proxy_debug_host(&proxy), e.message);
-                    e.at(FailedAt::Proxy(ProxyFailure::Unreachable))
-                })?;
-            return match tokio::time::timeout(CONNECT_TIMEOUT, proxy.tunnel(tcp, host, port)).await
-            {
-                Ok(Ok(s)) => Ok((s, true)),
-                Ok(Err(e)) => Err(HttpError::retry(format!(
-                    "proxy {}: {e}",
-                    proxy_debug_host(&proxy)
-                ))
-                .at(FailedAt::Proxy(failure_kind(&e)))),
-                Err(_) => Err(HttpError::retry(format!(
-                    "proxy {}: the tunnel timed out",
-                    proxy_debug_host(&proxy)
-                ))
-                .at(FailedAt::Proxy(ProxyFailure::TimedOut))),
+            let unreachable = |mut e: HttpError| {
+                e.message = format!("proxy {}: {}", proxy_debug_host(&proxy), e.message);
+                e.at(FailedAt::Proxy(ProxyFailure::Unreachable))
             };
+            let reach = self.connect_direct(proxy.host(), proxy.port(), false);
+            // REQ: FLT-020 — when the header limit ends the wait for a proxy that had all of
+            // it, that is the proxy's failure too, and no other address is tried through it.
+            // After a redirect the proxy had answered and the time went elsewhere: an ordinary
+            // timeout.
+            let tcp = if headers_by.is_some_and(|h| h.redirected) {
+                by(headers_by, async { reach.await.map_err(unreachable) }).await?
+            } else {
+                by(headers_by, reach).await.map_err(unreachable)?
+            };
+            let tunnel = async {
+                match tokio::time::timeout(CONNECT_TIMEOUT, proxy.tunnel(tcp, host, port)).await {
+                    Ok(Ok(s)) => Ok((s, true)),
+                    Ok(Err(e)) => Err(HttpError::retry(format!(
+                        "proxy {}: {e}",
+                        proxy_debug_host(&proxy)
+                    ))
+                    .at(FailedAt::Proxy(failure_kind(&e)))),
+                    Err(_) => Err(HttpError::retry(format!(
+                        "proxy {}: the tunnel timed out",
+                        proxy_debug_host(&proxy)
+                    ))
+                    .at(FailedAt::Proxy(ProxyFailure::TimedOut))),
+                }
+            };
+            // REQ: FLT-020 — a wait that the header limit ends here is still said to be at
+            // the proxy, as after the tunnel's own time limit (whose failures, like the
+            // others of the tunnel, already are).
+            return by(headers_by, tunnel).await.map_err(|mut e| {
+                if e.failed == FailedAt::Other {
+                    e.message = format!("proxy {}: {}", proxy_debug_host(&proxy), e.message);
+                    e.failed = FailedAt::Proxy(ProxyFailure::TimedOut);
+                }
+                e
+            });
         }
-        self.connect_direct(host, port, !self.link_local)
-            .await
-            .map(|s| (s, false))
-            .map_err(|e| e.at(FailedAt::Connect))
+        by(
+            headers_by,
+            self.connect_direct(host, port, !self.link_local),
+        )
+        .await
+        .map(|s| (s, false))
+        .map_err(|e| e.at(FailedAt::Connect))
     }
 
     /// Connects to `host:port` directly, resolving it here. `guard_link_local`: refuse the
@@ -671,6 +723,30 @@ impl Client {
         }
         Err(HttpError::retry(last))
     }
+}
+
+/// REQ: FLT-020 — when the response headers must have arrived ([`Client::get_with_header_limit`]).
+#[derive(Clone, Copy)]
+struct HeadersBy {
+    at: Instant,
+    limit: Duration,
+    /// The request is past its first redirect: part of the limit went to earlier hops.
+    redirected: bool,
+}
+
+/// `step` of a request, given up on at `headers_by`.
+async fn by<T>(
+    headers_by: Option<HeadersBy>,
+    step: impl Future<Output = Result<T, HttpError>>,
+) -> Result<T, HttpError> {
+    let Some(HeadersBy { at, limit, .. }) = headers_by else {
+        return step.await;
+    };
+    tokio::time::timeout_at(at, step).await.unwrap_or_else(|_| {
+        Err(HttpError::retry(format!(
+            "timed out: no response within {limit:?}"
+        )))
+    })
 }
 
 enum Step {

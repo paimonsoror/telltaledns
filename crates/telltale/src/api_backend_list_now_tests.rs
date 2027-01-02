@@ -850,3 +850,210 @@ rules = ["||cdn.example^"]
         "{v}"
     );
 }
+
+/// REQ: FLT-020 — a stored copy of `web` that came from `mirror`, not from `url`.
+fn stored_from(fetcher: &Fetcher, url: &str, mirror: &str) {
+    stored(
+        fetcher,
+        "web",
+        url,
+        b"ads.example.com\ntracker.example.net\n",
+        ListMeta {
+            served_by: Some(mirror.to_owned()),
+            mirror_since: Some(5_000),
+            primary_error: Some("connect 192.0.2.7:443: refused".into()),
+            last_attempt: Some(5_000),
+            last_success: Some(5_000),
+            ..ListMeta::default()
+        },
+    );
+}
+
+/// REQ: FLT-020, API-002, AGT-009 — Check now says which address the copy in use came from, never
+/// why `url` didn't give it then, and after a failed check of a list on another address's copy says
+/// that the list still has it.
+#[tokio::test]
+async fn flt_020_check_now_says_the_copy_in_use_came_from_a_mirror() {
+    let n = Node::new(telltale_config::Config::default());
+    let url = format!("http://127.0.0.1:{}/list.txt", closed_port());
+    let port = closed_port();
+    let mirror = format!("https://127.0.0.1:{port}/secret-path/list.txt");
+    let (fetcher, _changed) = with_lists(
+        &n,
+        &format!("[[list]]\nname = \"web\"\nurl = \"{url}\"\nmirrors = [\"{mirror}\"]\n"),
+    );
+    stored_from(&fetcher, &url, &mirror);
+    load(&n, &fetcher);
+    let host = format!("127.0.0.1:{port}");
+    let (s, _, v) = post(&n, "/api/v1/lists/web/check", &n.operator_agent).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["outcome"], "failed", "{v}");
+    assert_eq!(
+        (
+            v["servedFrom"]["host"].as_str(),
+            v["servedFrom"]["fallback"].as_bool(),
+        ),
+        (Some(host.as_str()), Some(true)),
+        "{v}"
+    );
+    assert!(v["servedFrom"].get("addressError").is_none(), "{v}");
+    assert!(
+        v["detail"].as_str().unwrap().ends_with(&format!(
+            "; the stored copy came from {host}, not from the list's own address"
+        )),
+        "{v}"
+    );
+    assert!(!v.to_string().contains("192.0.2.7"), "{v}");
+    assert!(!v.to_string().contains("secret-path"), "{v}");
+
+    // A check that works says nothing about it in words.
+    let n = Node::new(telltale_config::Config::default());
+    let (url, _) = list_server("ads.example.com\ntracker.example.net\n").await;
+    let (fetcher, _changed) = with_lists(
+        &n,
+        &format!("[[list]]\nname = \"web\"\nurl = \"{url}\"\nmirrors = [\"{mirror}\"]\n"),
+    );
+    stored_from(&fetcher, &url, &mirror);
+    load(&n, &fetcher);
+    let (s, _, v) = post(&n, "/api/v1/lists/web/check", &n.operator).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["servedFrom"]["host"], host, "{v}");
+    assert!(!v["detail"].as_str().unwrap().contains("came from"), "{v}");
+}
+
+/// REQ: FLT-020, API-002 — a fallback says which of the list's mirrors it is, by its place: two on
+/// one host are told apart, and a copy that isn't a fallback names none.
+#[tokio::test]
+async fn flt_020_served_from_says_which_mirror() {
+    let url = "https://lists.example/list.txt";
+    let (a, b) = (
+        "https://mirror.example/a/list.txt",
+        "https://mirror.example/b/list.txt",
+    );
+    for (from, want) in [(a, Some(0)), (b, Some(1)), (url, None)] {
+        // A node each: the fetcher keeps the state it read first.
+        let n = Node::new(telltale_config::Config::default());
+        let (fetcher, _changed) = with_lists(
+            &n,
+            &format!("[[list]]\nname = \"web\"\nurl = \"{url}\"\nmirrors = [\"{a}\", \"{b}\"]\n"),
+        );
+        stored_from(&fetcher, url, from);
+        load(&n, &fetcher);
+        let (_, page) = n.send("GET", "/api/v1/lists", &n.viewer, None).await;
+        let served = &list_of(&page, "web")["servedFrom"];
+        assert_eq!(served["mirrorIndex"].as_u64(), want, "{from}: {page}");
+    }
+}
+
+/// REQ: FLT-020, FLT-004 — how long Check now and Refresh now may take is the asked list's own: one
+/// download's limit for a check, one for each of its addresses for a refresh, and a minute.
+#[test]
+fn flt_020_list_now_waits_for_the_asked_lists_addresses() {
+    let cfg: telltale_config::Config = toml::from_str(
+        "[[list]]\nname = \"plain\"\nurl = \"https://lists.example/a.txt\"\n\
+         [[list]]\nname = \"two\"\nurl = \"https://lists.example/b.txt\"\n\
+         mirrors = [\"https://one.example/b.txt\", \"https://two.example/b.txt\"]\n",
+    )
+    .unwrap();
+    let secs = |name, refresh| crate::list_now::deadline(&cfg, name, refresh).as_secs();
+    assert_eq!(secs("plain", true), 180);
+    assert_eq!(secs("plain", false), 180);
+    assert_eq!(secs("two", true), 420);
+    assert_eq!(secs("two", false), 180);
+    assert_eq!(secs("unknown", true), 180);
+}
+
+/// REQ: FLT-020, API-002, AGT-009 — an agent's draft check (the route and the MCP tool) asks no
+/// mirror and says nothing of one; an operator's does.
+#[tokio::test]
+async fn flt_020_an_agents_draft_check_asks_no_mirror() {
+    let n = Node::new(telltale_config::Config::default());
+    let (url, _) = list_server("ads.example.com\n").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mirror = format!(
+        "https://{}/secret-path/list.txt",
+        listener.local_addr().unwrap()
+    );
+    let asked = Arc::new(Mutex::new(0usize));
+    let count = Arc::clone(&asked);
+    tokio::spawn(async move {
+        while listener.accept().await.is_ok() {
+            *count.lock().unwrap() += 1;
+        }
+    });
+    let body = serde_json::json!({ "url": url, "mirrors": [mirror] });
+    let (s, v) = n
+        .send(
+            "POST",
+            "/api/v1/checks/list",
+            &n.operator_agent,
+            Some(body.clone()),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(v.get("mirrors").is_none(), "{v}");
+    let (s, v) = n
+        .send(
+            "POST",
+            "/mcp",
+            &n.operator_agent,
+            Some(
+                serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "check_list",
+                    "arguments": {"list": body, "reason": "before adding it"}}}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let text = v.to_string();
+    assert!(
+        text.contains("rules") && !text.contains("\\\"mirrors\\\""),
+        "{v}"
+    );
+    assert_eq!(*asked.lock().unwrap(), 0, "no mirror asked for an agent");
+
+    let (s, v) = n
+        .send("POST", "/api/v1/checks/list", &n.operator, Some(body))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["mirrors"][0]["index"], 0, "{v}");
+    assert_eq!(v["mirrors"][0]["ok"], false, "{v}");
+    assert!(!v["mirrors"].to_string().contains("secret-path"), "{v}");
+    assert_eq!(*asked.lock().unwrap(), 1);
+}
+
+/// REQ: FLT-020, API-002 — a write, a dry run or a draft check with a very long `mirrors` is
+/// refused by its length, at once.
+#[tokio::test]
+async fn flt_020_a_write_or_draft_check_with_a_huge_mirror_list_is_refused_at_once() {
+    let n = Node::new(telltale_config::Config::default());
+    let mut mirrors: Vec<String> = (0..20_000)
+        .map(|i| format!("https://a.example/{i}"))
+        .collect();
+    mirrors.push("http://a.example/plain".into());
+    mirrors.push("https://b..example/x".into());
+    let body = serde_json::json!({ "url": "https://lists.example/list.txt", "mirrors": mirrors });
+    for (method, uri) in [
+        ("PUT", "/api/v1/lists/web?dryRun=true"),
+        ("PUT", "/api/v1/lists/web"),
+        ("POST", "/api/v1/checks/list"),
+    ] {
+        let started = std::time::Instant::now();
+        let (s, v) = n.send(method, uri, &n.operator, Some(body.clone())).await;
+        let said = v.to_string();
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {said:.300}");
+        assert!(said.contains("at most 4 mirrors"), "{uri}: {said:.300}");
+        assert!(
+            !said.contains("mirrors["),
+            "{uri}: an address was looked at"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{uri}: {:?}",
+            started.elapsed()
+        );
+    }
+}

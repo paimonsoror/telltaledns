@@ -1280,7 +1280,11 @@ pub(crate) async fn check_upstream(
 /// downloaded from this node (with `[filter]`'s size limit and timeout), or `rules` are taken
 /// as they are, then parsed as the compiler would. Answers with the rules found, the lines it
 /// couldn't use, and the time. Nothing is saved or compiled; the check is audited. `path`
-/// lists are checked when saved. Needs the operator role (agents: `config:write:lists`).
+/// lists are checked when saved. The draft's own `mirrors` are downloaded too, one at a time and
+/// 30 seconds for all of them together, and answered in `mirrors` by place and host; `ok` is
+/// about `url` alone. More than 4 of them, or one that saving would refuse, is a 422 before
+/// anything is downloaded. Needs the operator role (agents: `config:write:lists`; for an agent
+/// no mirror is downloaded and `mirrors` is absent).
 #[utoipa::path(post, path = "/api/v1/checks/list", tag = "config",
     request_body = Object,
     responses(
@@ -1296,19 +1300,28 @@ pub(crate) async fn check_list(
     let p = principal(&ext)?;
     let input = body(b)?;
     let url = input.get("url").cloned().unwrap_or_default();
-    let mut r = backend.check_list(input).await?;
+    // REQ: FLT-020, AGT-009 — no mirror is asked for an agent: which of several addresses answer,
+    // and how long each takes, says what the node can reach.
+    let mut r = backend.check_list(input, p.agent.is_none()).await?;
     // REQ: AGT-009 — the sample lines are the fetched content: operators see them in the UI;
     // an agent gets how many and why (the node would otherwise read any URL it can reach on
     // the agent's behalf). The shape `line N: <text> (<reason>)` is `checks::list`'s.
     if p.agent.is_some() {
         r.warnings = unusable_summary(&r.warnings, "an operator");
+        r.mirrors.clear();
     }
     let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
+    let mut detail = serde_json::json!({ "ok": r.ok, "rules": r.rules, "error": r.error });
+    // REQ: FLT-020 — which other hosts the node was asked to reach; never a mirror's path. None
+    // for an agent, for which none is asked.
+    if !r.mirrors.is_empty() {
+        detail["mirrorHosts"] = r.mirrors.iter().map(|m| m.host.clone()).collect();
+    }
     auth.record(
         &actor,
         "check.list",
         url.as_str().unwrap_or("(rules)"),
-        &serde_json::json!({ "ok": r.ok, "rules": r.rules, "error": r.error }),
+        &detail,
     );
     // REQ: AGT-009 (review 06 q5) — likewise for a download that failed.
     if p.agent.is_some() && r.detail == "not downloaded" {

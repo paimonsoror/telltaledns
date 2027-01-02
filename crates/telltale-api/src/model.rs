@@ -978,10 +978,14 @@ pub struct ListServedFrom {
     /// For a fallback: since when the copy has come from other addresses than `url`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub since_unix_seconds: Option<u64>,
-    /// Why `url` didn't give the list, the last time another address answered. An agent gets
-    /// it without the text of any line.
+    /// Why `url` didn't give the list, the last time another address answered. It can name an
+    /// address: an agent never gets it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub address_error: Option<String>,
+    /// For a fallback: the place of the serving address in the list's `mirrors`, from 0. Absent
+    /// when it isn't one of them, and from a node on an earlier version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mirror_index: Option<u32>,
 }
 
 /// A filter list and its download state.
@@ -1907,6 +1911,29 @@ pub struct CheckResult {
     pub rules: Option<u64>,
     /// Lists: up to 10 lines that were invalid or unsupported, with why.
     pub warnings: Vec<String>,
+    /// REQ: FLT-020 — lists with `mirrors` of their own: what each one gave when tried, in their
+    /// order. `ok` is about `url` alone. Not tried, and absent, for an agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrors: Vec<CheckMirror>,
+}
+
+/// REQ: FLT-020, API-002 — one of a draft list's mirrors, as the pre-save check found it. The
+/// address is named by its place and host only.
+#[derive(Debug, Clone, Default, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckMirror {
+    /// Its place in the draft's `mirrors`, from 0.
+    pub index: u32,
+    /// Its host (and port), never more of the address.
+    pub host: String,
+    /// It downloaded and has rules.
+    pub ok: bool,
+    /// The rules found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<u64>,
+    /// Why not, without the address's path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// REQ: FLT-004, API-002 (ADR-206) — what Check now or Refresh now did with one configured list,
@@ -4039,7 +4066,8 @@ pub struct HealthReason {
     /// from the web UI or API was refused, so the node runs without them: degraded; its `path`
     /// parameter is the key path of the first error),
     /// `not_serving`, `node_down`,
-    /// `sync_lag`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,
+    /// `sync_lag`, `list_failing`, `list_stale`, `list_on_fallback` (a list has used a copy from
+    /// another address than its `url` for a day: degraded; `list`, `host`), `rate_limited`, `servfail_rate`, `disk_full`,
     /// `slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,
     /// `rollout_stuck`, `kubernetes_stale`, `kubernetes_table_missing` (a resolver pod turned
     /// ready without the cluster's workload table), `history_unavailable` (a node's history store fails:

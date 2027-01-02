@@ -1174,6 +1174,17 @@ pub(crate) fn served_from(
     meta: &ListMeta,
 ) -> Option<telltale_api::model::ListServedFrom> {
     telltale_filter::fetch::served(spec, meta).map(|s| telltale_api::model::ListServedFrom {
+        // REQ: FLT-020 — which of the row's `mirrors` it is: they are the same addresses in the
+        // same order.
+        mirror_index: (s.fallback)
+            .then(|| {
+                spec.addresses
+                    .fallbacks
+                    .iter()
+                    .position(|f| f.url == s.address)
+            })
+            .flatten()
+            .and_then(|i| u32::try_from(i).ok()),
         role: s.origin.label().to_owned(),
         host: telltale_filter::fetch::host_of(&s.address).to_owned(),
         fallback: s.fallback,
