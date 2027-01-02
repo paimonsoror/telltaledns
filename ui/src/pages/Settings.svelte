@@ -3,7 +3,7 @@
   // and system information.
   import { api, type S } from '../lib/api';
   import { nodeChoice } from '../lib/nodes';
-  import { can, session, refreshSession } from '../lib/session.svelte';
+  import { can, session, refreshSession, refreshIdentityPrimary } from '../lib/session.svelte';
   import { ago, dateTime, duration, num } from '../lib/format';
   import { poll } from '../lib/poll';
   import { appLink } from '../lib/routes';
@@ -14,6 +14,7 @@
   import Tabs, { activeTab, type TabItem } from '../lib/components/Tabs.svelte';
   import TabPanel from '../lib/components/TabPanel.svelte';
   import WallDisplays from '../lib/components/WallDisplays.svelte';
+  import CopyFailed from '../lib/components/CopyFailed.svelte';
   import SupportPackage from '../lib/components/SupportPackage.svelte';
   import DomainIcon from '../lib/icons/DomainIcon.svelte';
   import { iconPrefs, setIconPrefs } from '../lib/icons/prefs.svelte';
@@ -292,8 +293,11 @@
     });
   }
 
-  // REQ: API-003 — a copy says "Copied" for about two seconds, and only when the clipboard took the text.
+  // REQ: API-003 — a copy says "Copied" for about two seconds, and only when the clipboard took the text; one that did not
+  // work says so and selects the text, here on the page.
   const copied = { token: useCopied(), codes: useCopied() };
+  let tokenShown = $state<HTMLElement>();
+  let codesShown = $state<HTMLElement>();
 
   let totp = $state<S['TotpSetup'] | null>(null);
   let totpCode = $state('');
@@ -398,14 +402,30 @@
   const wideScopes = $derived(new Set((catalogue ?? []).filter((x) => x.group === 'wide').map((x) => x.id)));
   /** A role's name in a marker: what a box or an option needs from the person making the API token. */
   const needsRole = (role: S['Role']) => t('needs the {role} role', { role: words[role] });
-  let newToken = $state('');
+  // REQ: CLU-003 — on a replica users and tokens are the primary's: nothing here can change them. The server says so
+  // with the primary's name, which may be empty.
+  const identityPrimary = $derived(session.user?.identityPrimary);
+  const tokensElsewhere = $derived(identityPrimary != null);
+  let newToken = $state<S['NewToken'] | null>(null);
+  // REQ: API-003 — "no tokens" is said only of a list that was read. A failed load has an error of its own, which the
+  // next load that works takes away; the error of a Create or a Revoke is not touched by a load.
+  let tokensLoaded = $state(false);
+  let tokenLoadError = $state<unknown>(null);
   let tokenError = $state<unknown>(null);
   async function loadTokens() {
     try {
       tokens = (await api.tokens()).items;
+      tokensLoaded = true;
+      tokenLoadError = null;
     } catch (err) {
-      tokenError = err;
+      tokenLoadError = err;
     }
+  }
+  /** REQ: API-003 — the box with a new token goes when that token is revoked: it no longer works. */
+  function dropNewToken(id: string) {
+    if (newToken?.info.id !== id) return;
+    if (explorerToken === newToken.token) explorerToken = '';
+    newToken = null;
   }
   function createToken(e: SubmitEvent) {
     e.preventDefault();
@@ -429,7 +449,7 @@
                 expiresInDays: tokenDays ? Number(tokenDays) : undefined,
               },
         );
-        newToken = made.token;
+        newToken = made;
         copied.token.reset();
         // The form starts again (REQ: API-011): the name is cleared, the permissions go back to the defaults and the group to All groups; the kind stays.
         tokenName = '';
@@ -447,6 +467,7 @@
     tokenError = null;
     try {
       await api.deleteToken(id);
+      dropNewToken(id);
       await loadTokens();
     } catch (err) {
       tokenError = err;
@@ -523,6 +544,7 @@
     userError = null;
     try {
       await api.revokeUserToken(u.id, token);
+      dropNewToken(token);
       userTokens = (await api.userTokens(u.id)).items;
     } catch (err) {
       userError = err;
@@ -630,7 +652,10 @@
   }
 
   $effect(() => {
-    if (tab === 'tokens') void loadTokens();
+    if (tab === 'tokens') {
+      void loadTokens();
+      void refreshIdentityPrimary();
+    }
     if (tab === 'users' && can('admin')) void loadUsers();
     if (tab === 'audit' && can('admin')) void loadAudit();
     if (tab === 'system') {
@@ -731,8 +756,9 @@
         {#if recovery.length}
           <div class="notice warn">
             <T ctx="settings" msg={"<strong>Save these recovery codes now.</strong> Each works once if you lose your phone; they won't be shown again."} {strong} />
-            <ul class="codes mono" translate="no">{#each recovery as c (c)}<li>{c}</li>{/each}</ul>
-            <div class="foot"><button onclick={() => copied.codes.copy(recovery.join('\n'))}>{copied.codes.on ? t('Copied') : t('Copy codes')}</button></div>
+            <ul class="codes mono" translate="no" bind:this={codesShown}>{#each recovery as c (c)}<li>{c}</li>{/each}</ul>
+            <div class="foot"><button onclick={() => copied.codes.copy(recovery.join('\n'), codesShown)}>{copied.codes.on ? t('Copied') : t('Copy codes')}</button></div>
+            {#if copied.codes.failed}<CopyFailed />{/if}
           </div>
         {/if}
         {#if session.user.totpEnabled}
@@ -802,21 +828,29 @@
       <p class="muted">
         <T ctx="settings" msg={'For scripts, dashboards, and AI agents: send <authheader/>. A token never has more rights than you.'} {authheader} />
       </p>
+      <!-- REQ: CLU-003 — a replica refuses Create and Revoke: the tab says so first, and offers neither. -->
+      {#if tokensElsewhere}
+        <div class="notice" data-testid="tokens-replica-notice">
+          {identityPrimary
+            ? t('API tokens are managed on the cluster\'s primary ({primary}). Create and revoke them there.', { primary: identityPrimary })
+            : t('API tokens are managed on the cluster\'s primary. Create and revoke them there.')}
+        </div>
+      {/if}
       <form class="row" onsubmit={createToken}>
-        <input aria-label={t('Token name')} required placeholder={t('name, e.g. grafana')} bind:value={tokenName} />
-        <select aria-label={t('Kind')} bind:value={tokenKind} onchange={() => (catalogueError = null)}>
+        <input aria-label={t('Token name')} required placeholder={t('name, e.g. grafana')} bind:value={tokenName} disabled={tokensElsewhere} />
+        <select aria-label={t('Kind')} bind:value={tokenKind} onchange={() => (catalogueError = null)} disabled={tokensElsewhere}>
           <option value="user">{t('a role (read, write or admin)')}</option>
           <option value="agent">{t('chosen permissions (an agent token)')}</option>
         </select>
         {#if tokenKind === 'user'}
           <!-- REQ: API-003 (ADR-279) — what the maker's role can't give is disabled, not hidden, and says why. -->
-          <select aria-label={t('Scope')} bind:value={tokenScope}>
+          <select aria-label={t('Scope')} bind:value={tokenScope} disabled={tokensElsewhere}>
             <option value="read">{t('read (viewer)')}</option>
             <option value="write" disabled={!can('operator')}>{t('write (operator)')}{can('operator') ? '' : ` · ${needsRole('operator')}`}</option>
             <option value="admin" disabled={!can('admin')}>{t('admin')}{can('admin') ? '' : ` · ${needsRole('admin')}`}</option>
           </select>
         {/if}
-        <select aria-label={t('Expires')} bind:value={tokenDays}>
+        <select aria-label={t('Expires')} bind:value={tokenDays} disabled={tokensElsewhere}>
           <option value="">{t('never expires')}</option>
           <option value="7">{t('7 days')}</option>
           <option value="30">{t('30 days')}</option>
@@ -824,10 +858,11 @@
           <option value="365">{t('1 year')}</option>
         </select>
         <HelpButton id="token-scope" />
-        <button class="primary" type="submit" disabled={busy.token.on || (tokenKind === 'agent' && (!catalogue || tokenScopes.length === 0))}>{busy.token.on ? t('Creating…') : t('Create token')}</button>
+        <button class="primary" type="submit" disabled={tokensElsewhere || busy.token.on || (tokenKind === 'agent' && (!catalogue || tokenScopes.length === 0))}>{busy.token.on ? t('Creating…') : t('Create token')}</button>
       </form>
       {#if tokenKind === 'agent'}
-        <fieldset class="agent-scopes">
+        <!-- A disabled fieldset leaves its legend alone, so the help still opens on a replica. -->
+        <fieldset class="agent-scopes" disabled={tokensElsewhere}>
           <legend>{t('What this API token may do')}<HelpButton id="agent-tokens" /></legend>
           {#if catalogueError}
             <ErrorNote error={catalogueError} />
@@ -874,17 +909,22 @@
       {/if}
       <ErrorNote error={tokenError} />
       {#if newToken}
+        {@const secret = newToken.token}
         <div class="notice ok new-token">
           <strong>{t('Copy the token now; it won\'t be shown again.')}</strong>
           <div class="row">
-            <code class="token" translate="no">{newToken}</code>
-            <button onclick={() => copied.token.copy(newToken)}>{copied.token.on ? t('Copied') : t('Copy')}</button>
-            <button onclick={() => testInExplorer(newToken)} data-testid="test-token-in-explorer">{t('Test in explorer')}</button>
-            <button class="link" onclick={() => (newToken = '')}>{t('Done')}</button>
+            <code class="token" translate="no" bind:this={tokenShown}>{secret}</code>
+            <button onclick={() => copied.token.copy(secret, tokenShown)}>{copied.token.on ? t('Copied') : t('Copy')}</button>
+            <button onclick={() => testInExplorer(secret)} data-testid="test-token-in-explorer">{t('Test in explorer')}</button>
+            <button class="link" onclick={() => (newToken = null)}>{t('Done')}</button>
           </div>
+          {#if copied.token.failed}<CopyFailed />{/if}
         </div>
       {/if}
-      {#if tokens.length === 0}
+      <ErrorNote error={tokenLoadError} />
+      {#if !tokensLoaded}
+        {#if !tokenLoadError}<p class="muted small">{t('Loading…')}</p>{/if}
+      {:else if tokens.length === 0}
         <p class="empty">{t('No tokens yet.')}</p>
       {:else}
         <div class="table-wrap">
@@ -906,7 +946,7 @@
                   <td class="small">{ago(tok.createdUnixSeconds)}</td>
                   <td class="small">{ago(tok.lastUsedUnixSeconds)}</td>
                   <td class="small">{tok.expiresUnixSeconds ? dateTime(tok.expiresUnixSeconds) : words.never}</td>
-                  <td class="num"><button class="danger" onclick={() => revoke(tok.id)}>{armed.is(`t${tok.id}`) ? words.reallyRevoke : words.revoke}</button></td>
+                  <td class="num"><button class="danger" disabled={tokensElsewhere} onclick={() => revoke(tok.id)}>{armed.is(`t${tok.id}`) ? words.reallyRevoke : words.revoke}</button></td>
                 </tr>
               {/each}
             </tbody>

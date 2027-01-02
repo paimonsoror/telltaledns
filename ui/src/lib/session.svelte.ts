@@ -38,6 +38,18 @@ export async function refreshSession() {
   }
 }
 
+/** REQ: CLU-003 — whether users and tokens are managed on this node can change while the page is open (a promotion, or a
+ * step down). Only that field is read again: replacing `session.user` would start over everything that follows who is
+ * signed in. */
+export async function refreshIdentityPrimary() {
+  try {
+    const me = await api.me();
+    if (session.user) session.user.identityPrimary = me.identityPrimary;
+  } catch {
+    // Keeps what it had: the server refuses a change on a replica either way.
+  }
+}
+
 /** After sign-in or setup. */
 export function signedIn(r: S['LoginResponse']) {
   setCsrf(r.csrfToken);

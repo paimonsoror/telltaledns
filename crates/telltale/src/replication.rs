@@ -1102,7 +1102,7 @@ async fn apply(
         let later_term = own_term.as_ref().is_ok_and(|term| {
             crate::superseded::from_later_term(&m, &cluster.identity.meta.node_id, *term)
         });
-        import_identities(sources, store, b, &primary_label(&m), later_term).await?;
+        import_identities(sources, store, b, &primary_label(cluster, &m), later_term).await?;
     }
     // REQ: OBS-014 (ADR-103) — the primary's acknowledged anomalies. Best effort: a failure
     // costs only the badge's accuracy, never the version.
@@ -1191,7 +1191,7 @@ pub(crate) fn mark_identity_primary(sources: &Sources, cluster: &Cluster) {
     if m.identities.is_none() || m.primary == cluster.identity.meta.node_id {
         return;
     }
-    auth.set_identity_primary(Some(primary_label(&m)));
+    auth.set_identity_primary(Some(primary_label(cluster, &m)));
     // Promoted meanwhile.
     if cluster.is_primary() {
         auth.set_identity_primary(None);
@@ -1270,14 +1270,10 @@ async fn import_acks(sources: &Sources, store: &BlobStore, b: &BlobRef) -> Resul
     Ok(())
 }
 
-/// How the refusal on a replica names the primary: its site, else its node ID.
-fn primary_label(m: &ClusterManifest) -> String {
-    m.nodes
-        .iter()
-        .find(|n| n.node_id == m.primary)
-        .map(|n| n.site.clone())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| m.primary.clone())
+/// REQ: CLU-003, CLU-008 (ADR-340) — what a replica calls the primary of `m` when it says accounts
+/// are managed there: the label every other answer and page uses for that node.
+fn primary_label(cluster: &Cluster, m: &ClusterManifest) -> String {
+    crate::node_names::label(cluster, &m.primary)
 }
 
 /// REQ: CLU-003 (T10.7, ADR-143) — a resolver pod drops the users and tokens an older version

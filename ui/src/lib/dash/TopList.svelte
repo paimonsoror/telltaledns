@@ -14,12 +14,14 @@
   //    tap panel.
   import type { S } from '../api';
   import ClientChip from '../components/ClientChip.svelte';
+  import CopyFailed from '../components/CopyFailed.svelte';
   import DomainIcon from '../icons/DomainIcon.svelte';
   import { num } from '../format';
   import { parseName, workloadName, type Parsed } from './names';
   import { tk, tr } from '../i18n';
   import { occurrenceKeys } from '../keys';
   import T from '../i18n/T.svelte';
+  import { useCopied } from '../ui-helpers.svelte';
   const { t, m } = tr('topList');
 
   let {
@@ -89,7 +91,9 @@
   const max = $derived(Math.max(1, ...rows.map((r) => r.count)));
   const total = $derived(Math.max(1, rows.reduce((a, r) => a + r.count, 0)));
   let open = $state<Record<string, boolean>>({});
-  let copied = $state('');
+  // The name the last Copy was for, and how it went.
+  const copied = useCopied(1500);
+  let copiedName = $state('');
 
   /** The part of a name that identifies who it belongs to, and the labels before it. */
   function cut(name: string): [string, string] {
@@ -119,14 +123,15 @@
   }
   const splitText = (parts: { k: keyof typeof PART_TEXT; n: number }[]) => parts.map((p) => `${num(p.n)} ${tk(PART_TEXT[p.k])}`).join(' · ');
 
-  async function copy(text: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-      copied = text;
-      setTimeout(() => (copied = ''), 1500);
-    } catch {
-      // No clipboard (an insecure page): the name is selectable in the panel.
-    }
+  /** A row opened again starts without what its last Copy said. */
+  function toggle(row: string, name: string) {
+    open[row] = !open[row];
+    if (copiedName === name) copied.reset();
+  }
+
+  function copy(name: string, button: HTMLElement) {
+    copiedName = name;
+    void copied.copy(name, button.parentElement?.querySelector('code'));
   }
 </script>
 
@@ -156,7 +161,7 @@
               {#if tag}<span class="tag">{tag}</span>{/if}
             {/if}
           </span>
-          <button class="n" aria-expanded={!!open[r.key]} aria-label={t('Details for {name}', { name: it.name ?? p?.main ?? it.key })} onclick={() => (open[r.key] = !open[r.key])}>
+          <button class="n" aria-expanded={!!open[r.key]} aria-label={t('Details for {name}', { name: it.name ?? p?.main ?? it.key })} onclick={() => toggle(r.key, it.key)}>
             <span class="num">{num(r.count)}</span><span class="chev" aria-hidden="true"></span>
           </button>
         </div>
@@ -181,8 +186,9 @@
             {:else}
               <div class="full">
                 <code translate="no">{it.key}</code>
-                <button class="link small" onclick={() => copy(it.key)}>{copied === it.key ? t('Copied') : t('Copy')}</button>
+                <button class="link small" onclick={(e) => copy(it.key, e.currentTarget)}>{copied.on && copiedName === it.key ? t('Copied') : t('Copy')}</button>
               </div>
+              {#if copied.failed && copiedName === it.key}<CopyFailed />{/if}
               {#if it.name && kind === 'clients'}<div class="small muted" translate="no">{it.name}</div>{/if}
               {#if p?.note}<p class="small muted">{p.note}</p>{/if}
             {/if}

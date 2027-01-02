@@ -220,7 +220,10 @@ what was added in its UI or API. Each node keeps its own `[node]`, `[[listen]]`,
   every node takes them within seconds, so you sign in to any node with the same account and a
   token works against any node. Only hashes travel, over the cluster's encrypted channel.
   - On a replica, changing a user, a password, two-factor settings, or a token is refused with
-    a pointer to the primary.
+    a pointer to the primary. **Settings → API tokens** says so before you try, with **Create
+    token** and **Revoke** off. In the API, `GET /api/v1/auth/me` (and `user` in
+    `GET /api/v1/auth/status`, to a signed-in caller only) carries `identityPrimary` there: what
+    the primary is called.
   - Sessions stay per node: signing in to a second node is a second sign-in (with SSO, a silent
     redirect).
   - **Removals are carried to every node.** Deleting a user, or revoking a token, applies on all

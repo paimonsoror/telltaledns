@@ -197,36 +197,21 @@ test('api_003 Copy codes copies the recovery codes one per line, and says Copied
   await expect(notice.getByRole('button', { name: 'Copy codes', exact: true })).toBeVisible({ timeout: 10_000 });
 });
 
-for (const how of ['the page has no clipboard', 'the clipboard refuses the text'] as const) {
-  test(`api_003 when ${how}, neither Copy button says Copied`, async ({ page }) => {
-    await page.addInitScript((mode) => {
-      const value = mode === 'none' ? undefined : { writeText: () => Promise.reject(new DOMException('refused', 'NotAllowedError')), readText: () => Promise.resolve('') };
-      Object.defineProperty(navigator, 'clipboard', { value, configurable: true });
-    }, how === 'the page has no clipboard' ? 'none' : 'refused');
-    await signIn(page);
-    await showRecoveryCodes(page);
-    const notice = page.locator('.notice.warn', { hasText: 'Save these recovery codes now.' });
-    await notice.getByRole('button', { name: 'Copy codes', exact: true }).click();
-    await settle(page);
-    // Counted once, not retried: a Copied that showed for a moment would go back to Copy by itself.
-    expect(await page.getByRole('button', { name: 'Copied' }).count()).toBe(0);
-    // The codes stay on the page to copy by hand.
-    await expect(notice.locator('ul.codes li')).toHaveCount(10);
-
-    const name = uniq('ux-noclip');
-    try {
-      await page.goto('/#/settings?tab=tokens');
-      await createTokenInPage(page, name);
-      const token = page.locator('.new-token');
-      await token.getByRole('button', { name: 'Copy', exact: true }).click();
-      await settle(page);
-      expect(await page.getByRole('button', { name: 'Copied' }).count()).toBe(0);
-      await expect(token.locator('code.token')).toContainText('tt_');
-    } finally {
-      await dropTokens(page, name);
-    }
+// A page with no clipboard at all (plain HTTP), and a browser that refuses both ways, are 34-copy.spec.ts's.
+test('api_003 when the clipboard refuses the text, Copy codes still copies it by the copy command', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.addInitScript(() => {
+    const real = navigator.clipboard;
+    const refusing = { writeText: () => Promise.reject(new DOMException('refused', 'NotAllowedError')), readText: () => real.readText() };
+    Object.defineProperty(navigator, 'clipboard', { value: refusing, configurable: true });
   });
-}
+  await signIn(page);
+  await showRecoveryCodes(page);
+  const notice = page.locator('.notice.warn', { hasText: 'Save these recovery codes now.' });
+  await notice.getByRole('button', { name: 'Copy codes', exact: true }).click();
+  await expect(notice.getByRole('button', { name: 'Copied', exact: true })).toBeVisible();
+  expect((await page.evaluate(() => navigator.clipboard.readText())).split('\n')).toEqual(CODES);
+});
 
 // ---- #205: a button that sends a request is disabled while it runs
 
@@ -843,4 +828,173 @@ test('api_004 Settings Users says a provider account\'s role is set by its provi
   await role.selectOption('operator');
   await expect.poll(() => patched.length).toBe(1);
   expect(JSON.parse(patched[0])).toEqual({ role: 'operator' });
+});
+
+// ---- #277: the API tokens tab after a failed load, after the new token is revoked, and on a replica
+
+const tokenList = (url: URL) => url.pathname === '/api/v1/tokens';
+const UNAVAILABLE = { status: 503, json: { code: 'unavailable', detail: 'the token list is unavailable (test)', status: 503 } };
+
+/** To another tab and back: the API tokens tab asks for what it shows again. */
+async function reopenTokens(page: Page) {
+  await page.getByRole('tab', { name: 'Account' }).click();
+  await expect(page.getByRole('heading', { name: 'Change password' }).first()).toBeVisible();
+  await page.getByRole('tab', { name: 'API tokens' }).click();
+}
+
+test('api_003 a failed first load of the API tokens does not say there are none', async ({ page }) => {
+  await signIn(page);
+  await page.route(tokenList, (route) => route.fulfill(UNAVAILABLE));
+  await page.goto('/#/settings?tab=tokens');
+  await expect(page.getByRole('alert').filter({ hasText: 'the token list is unavailable (test)' })).toBeVisible();
+  await expect(page.getByText('No tokens yet.')).toHaveCount(0);
+});
+
+test('api_003 the error of a failed token load goes when a load works, and is apart from the error of a refused Create', async ({ page }) => {
+  await signIn(page);
+  let down = true;
+  let items: object[] = [];
+  await page.route(tokenList, (route) => {
+    if (route.request().method() !== 'GET') return route.fulfill(REFUSED);
+    return down ? route.fulfill(UNAVAILABLE) : route.fulfill({ json: { items } });
+  });
+  await page.goto('/#/settings?tab=tokens');
+  const loadError = page.getByRole('alert').filter({ hasText: 'the token list is unavailable (test)' });
+  const createError = page.getByRole('alert').filter({ hasText: 'refused by the test' });
+  await expect(loadError).toBeVisible();
+
+  down = false;
+  await reopenTokens(page);
+  await expect(page.getByText('No tokens yet.')).toBeVisible();
+  await expect(loadError).toHaveCount(0);
+
+  // A refused Create stays through a load that works...
+  await createTokenInPage(page, 'ux-refused');
+  await expect(createError).toBeVisible();
+  items = [{ id: 'ux277', name: 'ux-listed', kind: 'user', scope: 'read', createdUnixSeconds: 1 }];
+  await reopenTokens(page);
+  const listed = page.locator('tbody tr', { hasText: 'ux-listed' });
+  await expect(listed).toBeVisible();
+  await expect(createError).toBeVisible();
+  // ...and a load that fails after one that worked leaves the list on the page.
+  down = true;
+  await reopenTokens(page);
+  await expect(loadError).toBeVisible();
+  await expect(listed).toBeVisible();
+  await expect(createError).toBeVisible();
+});
+
+test('api_003 revoking the new token closes its copy box, and revoking another token leaves it', async ({ page }) => {
+  await signIn(page);
+  const name = uniq('ux-box');
+  try {
+    await page.goto('/#/settings?tab=tokens');
+    const box = page.locator('.new-token');
+    await createTokenInPage(page, `${name}-a`);
+    await expect(rowOf(page, `${name}-a`)).toBeVisible();
+    const first = (await box.locator('code.token').textContent())!;
+    await createTokenInPage(page, `${name}-b`);
+    await expect(rowOf(page, `${name}-b`)).toBeVisible();
+    await expect(box.locator('code.token')).not.toHaveText(first);
+    // Another token's Revoke: the box is still about a token that works.
+    const a = revokeIn(rowOf(page, `${name}-a`));
+    await a.click();
+    await a.click();
+    await expect(page.locator('tbody tr', { hasText: `${name}-a` })).toHaveCount(0);
+    await expect(box).toBeVisible();
+    // Its own.
+    const b = revokeIn(rowOf(page, `${name}-b`));
+    await b.click();
+    await b.click();
+    await expect(page.locator('tbody tr', { hasText: `${name}-b` })).toHaveCount(0);
+    await expect(box).toHaveCount(0);
+  } finally {
+    await dropTokens(page, name);
+  }
+});
+
+test('api_003 revoking the new token on the Users tab closes its copy box too', async ({ page }) => {
+  await signIn(page);
+  const name = uniq('ux-box-user');
+  try {
+    await page.goto('/#/settings?tab=tokens');
+    await createTokenInPage(page, name);
+    await expect(page.locator('.new-token')).toBeVisible();
+    await page.getByRole('tab', { name: 'Users' }).click();
+    const mine = page.locator('tr', { has: page.locator('strong', { hasText: /^admin$/ }) }).first();
+    await mine.getByRole('button', { name: 'Tokens' }).click();
+    const row = page.locator('tr.user-tokens tbody tr', { hasText: name });
+    await revokeIn(row).click();
+    await revokeIn(row).click();
+    await expect(row).toHaveCount(0);
+    await page.getByRole('tab', { name: 'API tokens' }).click();
+    await expect(page.getByLabel('Token name')).toBeVisible();
+    await expect(page.locator('.new-token')).toHaveCount(0);
+  } finally {
+    await dropTokens(page, name);
+  }
+});
+
+/** The page is told this node is a replica (`primary`: what the server names its primary), or, with `null`, that it isn't. */
+async function asReplica(page: Page) {
+  const node = { primary: null as string | null };
+  await page.route(
+    (url) => url.pathname === '/api/v1/auth/status' || url.pathname === '/api/v1/auth/me',
+    async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      const told = (me: object) => (node.primary === null ? me : { ...me, identityPrimary: node.primary });
+      await route.fulfill({ response: res, json: body.user ? { ...body, user: told(body.user) } : told(body) });
+    },
+  );
+  return node;
+}
+
+test('clu_003 on a replica the API tokens tab says where tokens are managed and offers no change', async ({ page }) => {
+  await signIn(page);
+  const name = uniq('ux-replica');
+  const node = await asReplica(page);
+  try {
+    await makeToken(page, name);
+    await page.goto('/#/settings?tab=tokens');
+    const notice = page.getByTestId('tokens-replica-notice');
+    const kind = page.getByLabel('Kind', { exact: true });
+    const controls = [
+      page.getByLabel('Token name', { exact: true }),
+      kind,
+      page.getByLabel('Scope', { exact: true }),
+      page.getByLabel('Expires', { exact: true }),
+      page.getByRole('button', { name: 'Create token', exact: true }),
+      revokeIn(rowOf(page, name)),
+    ];
+    // A node that manages its tokens: no notice, and everything works.
+    await expect(rowOf(page, name)).toBeVisible();
+    for (const c of controls) await expect(c).toBeEnabled();
+    await expect(notice).toHaveCount(0);
+    // It steps down while the page is open: the tab asks again when it is opened.
+    node.primary = 'pi-primary';
+    await reopenTokens(page);
+    await expect(notice).toContainText('pi-primary');
+    for (const c of controls) await expect(c).toBeDisabled();
+    // Promoted again.
+    node.primary = null;
+    await reopenTokens(page);
+    await expect(notice).toHaveCount(0);
+    for (const c of controls) await expect(c).toBeEnabled();
+    // With the form of an agent token open, and no name for the primary.
+    await kind.selectOption('agent');
+    const agent = page.locator('fieldset.agent-scopes');
+    await expect(agent.locator('input[type="checkbox"]').first()).toBeEnabled();
+    node.primary = '';
+    await reopenTokens(page);
+    await expect(notice).toContainText("managed on the cluster's primary");
+    await expect(notice).not.toContainText('(');
+    await expect(agent.locator('input[type="checkbox"]').first()).toBeDisabled();
+    await expect(agent.locator(':is(input, select):enabled')).toHaveCount(0);
+    // The help of the disabled part still opens.
+    await expect(agent.locator('legend button')).toBeEnabled();
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await dropTokens(page, name);
+  }
 });

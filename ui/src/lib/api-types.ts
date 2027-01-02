@@ -9232,6 +9232,12 @@ export interface components {
             /** Format: int64 */
             id: number;
             /**
+             * @description Present on a cluster replica, where users, passwords, two-factor settings, and tokens are
+             *     managed on the primary and a change to them here is refused: what the primary is called
+             *     (empty if this node has no name for it). Absent on a node that manages them itself.
+             */
+            identityPrimary?: string | null;
+            /**
              * @description The sign-in provider of an account made by a provider sign-in (absent for an account of
              *     this server). Such an account has no local password or two-factor sign-in: they are
              *     managed at the provider.

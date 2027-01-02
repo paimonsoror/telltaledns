@@ -4,6 +4,7 @@
   // once, when it's made.
   import { api, type S } from '../api';
   import { ago, dateTime } from '../format';
+  import CopyFailed from './CopyFailed.svelte';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
   import { tr } from '../i18n';
@@ -20,6 +21,7 @@
   // Copied for a moment, and a Revoke that asks twice (arming another display disarms the first).
   const busy = useBusy();
   const copied = useCopied();
+  let linkShown = $state<HTMLElement>();
   const armed = useArmed();
   let made = $state<S['NewDisplay'] | null>(null);
 
@@ -84,8 +86,9 @@
           >{#snippet strong(text: string)}<strong translate="no">{text}</strong>{/snippet}</T
         >
       </p>
-      <p class="mono small link" translate="no">{link(made)}</p>
-      <button type="button" class="small" onclick={() => made && copied.copy(link(made))}>{copied.on ? t('Copied') : t('Copy the link')}</button>
+      <p class="mono small link" translate="no" bind:this={linkShown}>{link(made)}</p>
+      <button type="button" class="small" onclick={() => made && copied.copy(link(made), linkShown)}>{copied.on ? t('Copied') : t('Copy the link')}</button>
+      {#if copied.failed}<CopyFailed />{/if}
     </div>
   {/if}
   {#if items.length === 0}
