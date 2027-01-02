@@ -32,21 +32,24 @@ Then rebuild the binary (`cargo build -p telltale`) to embed `dist/`. A binary b
 cargo build -p telltale && npm run build
 npx playwright install --with-deps --only-shell chromium
 npm run test:e2e             # starts the real binary (tests/e2e/server.mjs) on 127.0.0.1:18054
-SHOTS=1 npm run test:e2e     # also refreshes the site's screenshots (../site/assets/shots/)
-                             # and saves every page to .shots/ for design review
+SHOTS=1 npm run test:e2e     # also saves every page to .shots/ for design review
 ```
 
-## Dashboard screenshots
+## Site and README screenshots
 
-The README's and the site's dashboard pictures come from a made-up home network, so no real
-network ever shows up in them. `tests/demo/run.sh` starts two stub upstreams and a fresh server
-with `tests/demo/demo.toml`, sends about 14 minutes of synthetic traffic from invented devices,
-and then writes `../docs/images/dashboard-*.jpg` and `../site/assets/shots/dashboard-*.jpg`:
+The project site's pictures and the README's dashboard come from made-up networks, so no real
+network ever shows up in them. `tests/demo/run.sh` starts two stub upstreams, a server with a
+home network (`tests/demo/demo.toml`) and one with Kubernetes apps (`tests/demo/k8s.toml`),
+sends about 14 minutes of synthetic traffic, and then writes `../docs/images/dashboard-*.jpg`
+and `../site/assets/shots/*.jpg` (progressive JPEGs, through `encode.py`, which needs Pillow):
 
 ```sh
 npm run build && cargo build -p telltale     # the binary embeds the UI
-tests/demo/run.sh            # or `tests/demo/run.sh 60` for a quick look
+tests/demo/run.sh            # the charts need the full wait before they look right
 ```
+
+What one machine can't show (a cluster, a week of history, a list served by a mirror) is example
+data put into the page's API answers by `tests/demo/shots.spec.ts`; the site's captions say so.
 
 ## Rules
 

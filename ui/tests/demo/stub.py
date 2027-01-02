@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 """Stub upstreams for the screenshot demo (run.sh): answer every A query with a TEST-NET address
 (RFC 5737) after a small random delay; names under nx.example get NXDOMAIN, other types an empty
-answer. usage: stub.py <port> <min_ms> <max_ms>"""
+answer. Names in CNAMES answer with that alias and its address. usage: stub.py <port> <min_ms> <max_ms>"""
 import asyncio
 import random
 import sys
 
 port, lo, hi = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+
+
+CNAMES = {"www.shop.example": "collect.tracker.example.org"}
+
+
+def wire(name: str) -> bytes:
+    return b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\x00"
 
 
 def answer(q: bytes) -> bytes | None:
@@ -28,6 +35,11 @@ def answer(q: bytes) -> bytes | None:
     if nx or qtype != 1:
         return q[:2] + flags + b"\x00\x01\x00\x00\x00\x00\x00\x00" + q[12:end]
     ip = bytes([198, 51, 100, (sum(name.encode()) % 250) + 1])
+    if name in CNAMES:
+        target = wire(CNAMES[name])
+        cname = b"\xc0\x0c\x00\x05\x00\x01\x00\x00\x00\x3c" + len(target).to_bytes(2, "big") + target
+        a = target + b"\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + ip
+        return q[:2] + flags + b"\x00\x01\x00\x02\x00\x00\x00\x00" + q[12:end] + cname + a
     rr = b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + ip
     return q[:2] + flags + b"\x00\x01\x00\x01\x00\x00\x00\x00" + q[12:end] + rr
 

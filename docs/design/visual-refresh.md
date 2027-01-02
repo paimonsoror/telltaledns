@@ -62,5 +62,5 @@ template, so it isn't stored here. We borrow these general patterns from it, not
   - breadcrumbs, because every page is one level deep;
   - an alerts bell, because the sidebar badges cover it;
   - icons in table first columns.
-- **Review:** `SHOTS=1 npx playwright test` writes the site pictures to `site/assets/shots/` and
-  every other page (plus a phone view) to `ui/.shots/`, which is git-ignored.
+- **Review:** `SHOTS=1 npx playwright test` writes every page (plus a phone view) to
+  `ui/.shots/`, which is git-ignored. The site's pictures come from `ui/tests/demo/run.sh`.

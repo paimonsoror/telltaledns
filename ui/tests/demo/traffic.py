@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Synthetic traffic for the screenshot demo (run.sh): each made-up device asks its own mix of
 names from its own loopback address, at a rate that rises and falls. 127.0.1.14 is left unnamed
-on purpose, to show how an unknown device looks. usage: traffic.py <seconds>"""
+on purpose, to show how an unknown device looks. With `k8s`, the made-up pods of data.py ask
+instead, from their own addresses. usage: traffic.py <seconds> [k8s]"""
 import math
 import random
 import socket
@@ -16,7 +17,7 @@ COMMON = ["www.google.com", "www.youtube.com", "i.ytimg.com", "www.apple.com", "
 ADS = ["googleads.g.doubleclick.net", "pagead2.googlesyndication.com", "app-measurement.com",
        "ads.example.com", "tracker.example.org"]
 DEVICES = {
-    "127.0.1.11": (3.0, COMMON + ["mail.example.com", "maps.example.com"], ADS, 0.12),
+    "127.0.1.11": (3.0, COMMON + ["mail.example.com", "maps.example.com", "www.shop.example"], ADS, 0.12),
     "127.0.1.14": (1.2, COMMON, ADS, 0.10),
     "127.0.4.30": (4.0, COMMON + ["slack.example.com", "zoom.example.com", "docs.example.com",
                                   "login.example.com", "cdn.nx.example"], ["telemetry.example.net"], 0.08),
@@ -30,6 +31,24 @@ DEVICES = {
     "127.0.3.21": (0.6, ["api.thermostat.example"], ["telemetry.climate.example"], 0.20),
     "127.0.3.22": (1.0, ["api.spotify.com", "speaker.example.com", "time.example.net"], [], 0.0),
 }
+
+# The Kubernetes apps (k8s.toml): (queries per second, names, names a list blocks, their share).
+JELLYFIN = (3.0, ["repo.jellyfin.org", "api.themoviedb.org", "image.tmdb.org", "api.thetvdb.com"],
+            ["api.opensubtitles.com"], 0.2)
+PODS = {
+    "127.0.10.11": JELLYFIN,
+    "127.0.10.12": JELLYFIN,
+    "127.0.10.13": (0.8, ["api.thetvdb.com", "api.themoviedb.org", "indexer.example.net"], [], 0.0),
+    "127.0.10.21": (2.0, ["api.met.no", "alerts.home-assistant.io", "pool.ntp.org", "time.cloudflare.com"],
+                    ["analytics.home-assistant.io"], 0.25),
+    "127.0.10.22": (0.2, ["pool.ntp.org"], [], 0.0),
+    "127.0.10.31": (0.3, ["s3.us-west-002.backblazeb2.com", "api.backblazeb2.com"], [], 0.0),
+    "127.0.10.41": (1.2, ["grafana.com", "prometheus.example.net"], ["stats.grafana.org"], 0.33),
+    "127.0.10.42": (1.0, ["logs.example.net"], [], 0.0),
+}
+K8S = len(sys.argv) > 2 and sys.argv[2] == "k8s"
+if K8S:
+    SERVER, DEVICES = ("127.0.0.1", 26353), PODS
 
 
 def query(name: str) -> bytes:
@@ -52,7 +71,7 @@ sent = 0
 next_tick = time.time()
 while time.time() < end:
     t = time.time() - t0
-    if time.time() >= next_tick:
+    if not K8S and time.time() >= next_tick:
         socks["127.0.3.21"].sendto(query("time.example.net"), SERVER)
         sent += 1
         next_tick += 2.5
