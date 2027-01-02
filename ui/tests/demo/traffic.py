@@ -8,6 +8,7 @@ import random
 import socket
 import struct
 import sys
+import threading
 import time
 
 SERVER = ("127.0.0.1", 25353)
@@ -68,13 +69,22 @@ for ip in DEVICES:
 end = time.time() + float(sys.argv[1])
 t0 = time.time()
 sent = 0
-next_tick = time.time()
+
+
+def poll():
+    """The thermostat's timer, on its own thread: the period is read from whole-second gaps, so
+    the loop below, with its 0.25 s steps, is too coarse for a steady one."""
+    due = time.time()
+    while due < end:
+        socks["127.0.3.21"].sendto(query("time.example.net"), SERVER)
+        due += 2.5
+        time.sleep(max(0.0, due - time.time()))
+
+
+if not K8S:
+    threading.Thread(target=poll, daemon=True).start()
 while time.time() < end:
     t = time.time() - t0
-    if not K8S and time.time() >= next_tick:
-        socks["127.0.3.21"].sendto(query("time.example.net"), SERVER)
-        sent += 1
-        next_tick += 2.5
     # A daily-looking swell: busier, then quieter, then busier again.
     level = 1.0 + 0.6 * math.sin(t / 90.0) + 0.3 * math.sin(t / 23.0)
     for ip, (rate, names, ads, ad_share) in DEVICES.items():

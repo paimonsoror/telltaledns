@@ -146,7 +146,7 @@ node; Kubernetes pods are told apart by pod name.
   by hits, size, or nearest expiry. These walk the whole cache (a few milliseconds per 100,000
   entries, one shard at a time, off the query path), so they load when you open the page or
   press **Refresh**, not every few seconds. Select a name to look it up.
-- The query log's **Why?** drawer has the same lookup for the name you clicked.
+- The query log's **Explain & rule** drawer has the same lookup for the name you clicked.
 
 Each node samples its cache counters every 15 s and keeps an hour of samples (about 15 KiB).
 API: `GET /api/v1/cache/stats` (with `settings`, `warmStart`, and `history`) and

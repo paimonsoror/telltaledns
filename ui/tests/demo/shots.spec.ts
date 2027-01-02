@@ -255,11 +255,14 @@ test('rhythm', async ({ browser }) => {
   await site.close();
 });
 
-// REQ: OBS-035 — the wall display, with the live queries along the bottom.
+// REQ: OBS-035 — the wall display as a large screen lays it out, with the live queries in a column
+// (the strip along the bottom is unreadable at this width), and still: a moving dot caught in a
+// picture only sits on a label.
 test('wall', async ({ browser }) => {
   const site = await open(browser, { theme: 'dark' });
-  await site.page.goto('/#/wall?panels=flow');
+  await site.page.goto('/#/wall?panels=flow&layout=large&motion=off');
   await expect(site.page.getByTestId('wall-flow')).toBeVisible();
+  await expect(site.page.getByTestId('wall-tail')).toHaveAttribute('data-side', 'yes');
   await site.page.waitForTimeout(12_000);
   await site.page.screenshot({ path: png('wall-flow-dark') });
   await site.close();

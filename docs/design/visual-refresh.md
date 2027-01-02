@@ -39,7 +39,7 @@ template, so it isn't stored here. We borrow these general patterns from it, not
 - WCAG AA contrast in both themes. Charts keep their table views (the existing "Table" toggle).
 - Bundle ≤ 400 KiB gzipped. No new UI framework or chart library unless one is measured to
   fit; the current Svelte components get restyled.
-- The shots suite regenerates before/after screenshots of every page, and the site uses them.
+- The shots suite regenerates before/after screenshots of every page.
 
 ## What shipped (2026-10-05)
 - **Pass 1:** the shell (sectioned dark sidebar, top bar with search, avatar and role), shared

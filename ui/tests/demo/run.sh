@@ -30,14 +30,16 @@ pids=""
 cleanup() { [ -n "$pids" ] && kill $pids 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
-# serve <config> <api port> <log>
+# serve <config> <api port> <log> [NAME=value ...]
 serve() {
-  TELLTALE_BOOTSTRAP_ADMIN_USER=admin TELLTALE_BOOTSTRAP_ADMIN_PASSWORD='correct horse battery' \
-    TELLTALE_KUBERNETES_FIXTURE="$work/k8s.json" "$bin" run -c "$1" > "$3" 2>&1 & pids="$pids $!"
+  config=$1 port=$2 log=$3
+  shift 3
+  env TELLTALE_BOOTSTRAP_ADMIN_USER=admin TELLTALE_BOOTSTRAP_ADMIN_PASSWORD='correct horse battery' \
+    "$@" "$bin" run -c "$config" > "$log" 2>&1 & pids="$pids $!"
   i=0
-  until curl -fs -m1 -o /dev/null "http://127.0.0.1:$2/readyz"; do
+  until curl -fs -m1 -o /dev/null "http://127.0.0.1:$port/readyz"; do
     i=$((i + 1))
-    if [ "$i" -gt 60 ]; then echo "the server didn't start; see $3" >&2; exit 1; fi
+    if [ "$i" -gt 60 ]; then echo "the server didn't start; see $log" >&2; exit 1; fi
     sleep 0.5
   done
 }
@@ -45,7 +47,8 @@ serve() {
 python3 "$here/stub.py" 25401 8 30 & pids="$pids $!"
 python3 "$here/stub.py" 25402 12 45 & pids="$pids $!"
 serve "$work/demo.toml" 28053 "$work/demo.log"
-serve "$work/k8s.toml" 28063 "$work/k8s.log"
+# The pod fixture turns the Kubernetes pages on, so only this server gets it.
+serve "$work/k8s.toml" 28063 "$work/k8s.log" TELLTALE_KUBERNETES_FIXTURE="$work/k8s.json"
 
 # The traffic goes on while the pictures are taken (the wall's live queries, the rates).
 echo "sending traffic; the pictures start after ${secs}s (logs in $work)"
