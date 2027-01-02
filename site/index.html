@@ -23,6 +23,7 @@
       <a class="btn" href="how-it-works.html">How it works</a>
       <a class="btn" href="guides.html">Guides</a>
     </div>
+    <p class="muted small"><a href="roadmap.html">Releases &amp; roadmap</a>: what has shipped, and what is open.</p>
   </div>
 
   <figure class="figure" aria-label="Devices on your network ask TelltaleDNS; it answers, blocks trackers, and records every question">
@@ -138,12 +139,15 @@
       <tr><th scope="row">Per-network rules: each VLAN or device group gets its own lists, schedules, safe search, blocked services, rewrites, and upstream servers: <a href="groups.html">see how</a></th><td class="us y">✓</td></tr>
       <tr><th scope="row">Try a change against yesterday's real traffic before you save it: what it would have blocked, allowed, or rerouted, by device: <a href="guide-changes.html#simulate">see how</a></th><td class="us y">✓</td></tr>
       <tr><th scope="row">Try a blocklist in shadow mode before turning it on, and spot likely over-blocking from retried or unblocked names: <a href="guide-blocking.html#shadow">see how</a></th><td class="us y">✓</td></tr>
+      <tr><th scope="row">List mirrors: when a HaGeZi list's address fails it is fetched from the author's other ones, your own lists can name mirrors, and a mirror's copy is checked for age and size before it is used: <a href="guide-blocking.html#mirrors">see how</a></th><td class="us y">✓</td></tr>
+      <tr><th scope="row">Blocked services of your own, or more domains for a built-in one, made in the web UI, the config files, the API, or MCP: <a href="guide-blocking.html#services">see how</a></th><td class="us y">✓</td></tr>
     </tbody>
     <tbody>
       <tr class="cat"><th colspan="2" scope="colgroup">Encrypted DNS, routing &amp; authoritative zones</th></tr>
       <tr><th scope="row">Encrypted DNS both ways (DoT, DoH, DoH3, DoQ), DNSCrypt &amp; Anonymized DNSCrypt, built-in recursive resolver (<code>recursive://</code>), and DNSSEC validation: <a href="guide-encrypted.html">see how</a></th><td class="us y">✓</td></tr>
       <tr><th scope="row">Backup upstreams that stay quiet until every regular upstream is benched, plus a live failover test to prove they answer before an outage: <a href="guide-encrypted.html#choose">see how</a></th><td class="us y">✓</td></tr>
       <tr><th scope="row">Keeps answering when upstreams fail (serve-stale), and checks upstreams against a second opinion to catch quiet filtering or rewrites: <a href="monitoring.html">see how</a></th><td class="us y">✓</td></tr>
+      <tr><th scope="row">Hybrid post-quantum key exchange (<code>X25519MLKEM768</code>) offered by default on DoT, DoH, DoH3 and DoQ, both to your devices and to encrypted upstreams: <a href="guide-encrypted.html#devices">see how</a></th><td class="us y">✓</td></tr>
       <tr><th scope="row">Local records with automatic PTRs, inline or file-backed authoritative zones per group (split horizon), and static-stub zones: <a href="guide-devices.html#local">see how</a></th><td class="us y">✓</td></tr>
     </tbody>
     <tbody>
@@ -154,22 +158,25 @@
       <tr><th scope="row">Behavioral device anomalies (beaconing, DGA, NXDOMAIN storms, local sweeps) with swimlane timelines, query rhythm strips, and cluster-wide mutes: <a href="monitoring.html#timeline">see how</a></th><td class="us y">✓</td></tr>
       <tr><th scope="row">SLO error budgets with burn-rate alerts and "Who spent it?" attribution, latency heatmaps with Prometheus exemplars, query flow, and a wall display: <a href="monitoring.html">see how</a></th><td class="us y">✓</td></tr>
       <tr><th scope="row">Prometheus metrics, OpenTelemetry, dnstap, event sinks, and a Grafana dashboard built in: <a href="guide-monitoring.html">see how</a></th><td class="us y">✓</td></tr>
+      <tr><th scope="row">Queries, audit records and findings shipped to a SIEM (Splunk HEC, Loki, Elasticsearch/OpenSearch, OTLP, syslog JSON or CEF), with presets in the web UI: <a href="guide-monitoring.html#export">see how</a></th><td class="us y">✓</td></tr>
     </tbody>
     <tbody>
       <tr class="cat"><th colspan="2" scope="colgroup">Operations, clustering, GitOps &amp; AI agents</th></tr>
       <tr><th scope="row">Full web UI configuration with dry-run previews — or lock UI edits under GitOps so Git stays the source of truth: <a href="guide-settings.html">see how</a></th><td class="us y">✓</td></tr>
-      <tr><th scope="row">A small footprint: 13.7 to 16.1 MiB idle and 60 MiB with a million blocked names and 100,000 cached answers in the October 2026 measurements, in an image of about 16 MiB (limit 17.50 MiB): <a href="performance.html">see numbers</a></th><td class="us y">✓</td></tr>
+      <tr><th scope="row">A small footprint: 13.7 to 16.1 MiB idle and 60 MiB with a million blocked names and 100,000 cached answers in the October 2026 measurements, in a compressed container image under 17.50 MiB: <a href="performance.html">see numbers</a></th><td class="us y">✓</td></tr>
       <tr><th scope="row">One cluster across a Pi and Kubernetes, managed from any node: <a href="guide-cluster.html">see how</a></th><td class="us y">✓</td></tr>
       <tr><th scope="row">Kubernetes pods named by the workload that runs them, one device across every rollout: <a href="kubernetes-workloads.html">see how</a></th><td class="us y">✓</td></tr>
+      <tr><th scope="row">Names from Gateway API routes: a zone takes the hostnames of the routes a chosen Gateway accepted, answered with each Gateway's own addresses: <a href="guide-kubernetes.html#gateway-names">see how</a></th><td class="us y">✓</td></tr>
       <tr><th scope="row">Failover drills: take a server out on purpose and see which devices really move to the other one: <a href="failover-drills.html">see how</a></th><td class="us y">✓</td></tr>
       <tr><th scope="row">Changes reach a few canary nodes first, and the cluster goes back to the last good version by itself if they start failing: <a href="guide-changes.html#rollout">see how</a></th><td class="us y">✓</td></tr>
       <tr><th scope="row">Planned maintenance: take a node out of service for a while, with no dropped queries and no false alarms: <a href="guide-changes.html#maintenance">see how</a></th><td class="us y">✓</td></tr>
       <tr><th scope="row">Safe AI-agent access (scoped tokens or SSO; MCP changes as plans you can approve): <a href="agents.html">see how</a></th><td class="us y">✓</td></tr>
+      <tr><th scope="row">The web UI in English, French, Russian and Simplified Chinese; another language pack can be made and tried in the browser: <a href="dev-languages.html">see how</a></th><td class="us y">✓</td></tr>
       <tr><th scope="row">Portable settings export/import (no secrets, with preview), checksummed node backups, and Pi-hole / Technitium importers: <a href="guide-upgrades.html#export">see how</a></th><td class="us y">✓</td></tr>
     </tbody>
   </table>
   </div>
-  <p class="muted">Throughput numbers come only from the project's reproducible benchmark (<a href="performance.html">Performance</a>). How it all fits together is on the <a href="nerds.html">For nerds</a> page.</p>
+  <p class="muted">Throughput numbers come only from the project's reproducible benchmark (<a href="performance.html">Performance</a>). How it all fits together is on the <a href="nerds.html">For nerds</a> page. The project's <a href="https://github.com/paimonsoror/telltaledns/blob/main/docs/security-review.md">security review</a> of sign-in, the cluster channel and the parsers (October 2026) records what was fixed and what was left.</p>
 </section>
 
 <section>
