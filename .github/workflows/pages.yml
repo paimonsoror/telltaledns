@@ -9,7 +9,7 @@ on:
     branches: [main]
     # T6.10: the "For nerds" page reads the crates (arrows, line counts, types) and the specs
     # (ADRs, requirements, budgets), so changes there redeploy it too.
-    paths: ["site/**", "docs/config-schema.json", "docs/help/**", "deploy/helm/telltale/values.yaml", "deploy/helm/telltale/values.schema.json", "spec/**", "crates/**", "Cargo.toml", ".github/workflows/pages.yml"]
+    paths: ["site/**", "docs/config-schema.json", "docs/help/**", "deploy/helm/telltale/values.yaml", "deploy/helm/telltale/values.schema.json", "spec/**", "crates/**", "Cargo.toml", "deploy/release/notes/**", "docs/v1-gate.md", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -26,7 +26,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      # Full history and tags: roadmap.html dates each release by its tag.
       - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
       - uses: actions/setup-python@v7
         with: { python-version: "3.12" }
       - name: Build site (injects partials, renders standards, checks coverage + links)

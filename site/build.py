@@ -14,14 +14,16 @@ No dependencies beyond the Python standard library (3.6+). It:
      the web UI's Logo component and its favicon) don't draw the same shapes,
   8. fails if an alert rule kind of docs/config-schema.json is missing from monitoring.html,
   9. adds the canonical and social-card tags to every indexed page, and writes sitemap.xml and
-     robots.txt.
+     robots.txt,
+  10. renders the releases and roadmap page from the release notes, the git tags, spec/10, spec/11
+     and docs/v1-gate.md.
 
 Usage: python3 site/build.py [--check] [--selftest]
   --check     builds into a temp dir and only validates
   --selftest  runs the tests of the docs checks (site/test_docs_links.py, site/test_docs_index.py,
               site/test_brand_mark.py), of the change-to-tools map (site/test_gate_map.py), of
-              the chart push (site/test_helm_push.py) and of the page checks and tags
-              (site/test_site_checks.py)
+              the chart push (site/test_helm_push.py), of the page checks and tags
+              (site/test_site_checks.py) and of the releases page (site/test_roadmap.py)
 """
 import datetime
 import difflib
@@ -43,6 +45,7 @@ PAGES = ["index.html", "start.html", "faq.html", "kubernetes.html","install.html
          "guides.html", "guide-settings.html", "guide-cluster.html", "guide-kubernetes.html", "guide-upgrades.html",
          "guide-blocking.html", "guide-devices.html", "guide-encrypted.html", "guide-changes.html", "guide-monitoring.html",
          "guide-users.html",
+         "roadmap.html",
          "config.html", "helm-values.html", "glossary.html", "performance.html", "standards.html", "decisions.html", "nerds.html",
          # The Developers section (Reference menu): how to work on and extend TelltaleDNS.
          "developers.html", "dev-gates.html", "dev-budgets.html", "dev-api.html", "dev-cluster.html", "dev-icons.html",
@@ -518,7 +521,7 @@ def md_inline(s, link=None):
     s = re.sub(r"`([^`]+)`", code, s)
     s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
     s = re.sub(r"(?<![\w*])\*(?![\s*])(.+?)(?<![\s*])\*(?![\w*])", r"<i>\1</i>", s)
-    s = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2">\1</a>', s)
+    s = re.sub(r"\[([^\]]+)\]\((https?://[^)\s\"]+)\)", r'<a href="\2">\1</a>', s)  # no quote: it ends the attribute
     def adr(m):
         href = link(m.group(0)) if link else None
         return '<a href="{}">{}</a>'.format(href, m.group(0)) if href else m.group(0)
@@ -744,6 +747,459 @@ def render_decisions(page, reqs):
         part = part.replace("<h1>Decisions</h1>", "<h1>Decisions <span class=\"muted\">{}</span></h1>".format(span))
         pages[n] = part.replace("<!-- @decisions-summary -->", nav(n)).replace("<!-- @decisions -->", "\n".join(records[n]))
     return pages
+
+
+# REQ: DOC-006 — the releases and roadmap page (roadmap.html), built from deploy/release/notes/,
+# the git tags, spec/10, spec/11 and docs/v1-gate.md, so it can't drift from them. The notes are
+# escaped like any other text; only issue numbers, decision records and https links become links.
+NOTES_DIR = os.path.join(ROOT, "deploy", "release", "notes")
+REPO = "https://github.com/paimonsoror/telltaledns"
+NOTES_NAME = re.compile(r"^v(\d+)\.(\d+)\.(\d+)\.md$")
+TAG_NAME = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
+          "October", "November", "December")
+# Which areas a release touches: words in the headline of each highlight and fix. Used by the
+# page's filter buttons, so a rough cut is enough; a release with no match shows under "All" only.
+ROADMAP_AREAS = [
+    ("blocking", "Blocking", r"\bblock(?:s|ed|ing|lists?)?\b|\bfilter|\bshadow|\bmirrors?\b|\bexplain\b|\bquick rules?\b"
+                             r"|\bschedules?\b|safe search|\blists?\b|\ballow\b|rebinding"),
+    ("encrypted", "Encrypted DNS", r"\bDoT\b|\bDoH3?\b|\bDoQ\b|DNSSEC|recursive|DNSCrypt|post-quantum|\bupstreams?\b"
+                                   r"|encrypted|\bTLS\b|HTTP/3"),
+    ("cluster", "Clustering", r"\bclusters?\b|\breplicas?\b|\bprimary\b|failover|promot|takeover|witness|GitOps"
+                              r"|rollout|\bnodes?\b"),
+    ("kubernetes", "Kubernetes", r"kubernetes|\bHelm\b|\bpods?\b|workloads?\b|gateway api|CoreDNS|DaemonSet"),
+    ("observability", "Observability", r"dashboard|query log|anomal|\bSLO\b|service.level|prometheus|grafana|\bSIEM\b"
+                                       r"|\bsinks?\b|OTLP|\btraces?\b|heatmap|\bhealth\b|\bmetrics?\b|\balerts?\b|\blogs?\b"),
+    ("ui", "Web UI", r"web UI|\bUI\b|language|French|Chinese|Russian|Settings\b|\beditor|\bCSV\b|dark theme"),
+    ("agents", "AI and API", r"\bMCP\b|\bagents?\b|(?<!Gateway )\bAPI\b|OpenAPI|\bscopes?\b|vqlog"),
+    ("security", "Security", r"security|redact|support package|OIDC|TOTP|two-factor|sign-in|cosign|minisign"
+                             r"|rebinding|harden|\bpasswords?\b"),
+]
+ISSUE = re.compile(r"(?<![\w&#])#(\d{1,6})\b")
+HTML_KEEP = re.compile(r"(<a\b[^>]*>.*?</a>|<code>.*?</code>|<pre>.*?</pre>|<[^>]+>)", re.S)
+ADR_BULLET = re.compile(r"^- \*{0,2}New (?:Proposed )?(?:ADRs?|decision records):(.*)$")
+ADR_SPAN = re.compile(r"(?<!\d)(?:ADR-)?(\d{3})(?:\s*(?:–|-|to)\s*(?:ADR-)?(\d{3}))?(?!\d)")
+
+
+def ver_str(v):
+    return "{}.{}.{}".format(*v)
+
+
+def ver_id(v):
+    """The id of a release on the page: v0-15-0."""
+    return "v{}-{}-{}".format(*v)
+
+
+def long_date(iso):
+    y, m, d = (int(x) for x in iso.split("-"))
+    return "{} {} {}".format(d, MONTHS[m - 1], y)
+
+
+def load_notes(folder):
+    """{(major, minor, patch): text} of the release notes files."""
+    notes = {}
+    if os.path.isdir(folder):
+        for name in os.listdir(folder):
+            m = NOTES_NAME.match(name)
+            if m:
+                notes[tuple(int(x) for x in m.groups())] = read(os.path.join(folder, name))
+    return notes
+
+
+def release_tags(root):
+    """({version: "YYYY-MM-DD"}, complete): the release tags and when they were made. `complete` is
+    False when they can't be relied on to say what shipped: no git, a shallow clone, or no tags."""
+    def git(*args):
+        return subprocess.check_output(["git"] + list(args), cwd=root, stderr=subprocess.DEVNULL).decode("utf-8", "replace")
+
+    try:
+        out = git("for-each-ref", "--format=%(refname:short) %(creatordate:short)", "refs/tags/v*")
+        shallow = git("rev-parse", "--is-shallow-repository").strip() == "true"
+    except (OSError, subprocess.CalledProcessError):
+        return {}, False
+    tags = {}
+    for line in out.splitlines():
+        name, _, date = line.partition(" ")
+        m = TAG_NAME.match(name)
+        if m:
+            tags[tuple(int(x) for x in m.groups())] = date.strip()
+    return tags, bool(tags) and not shallow
+
+
+def workspace_version(cargo_toml):
+    """The version `main` is working toward: [workspace.package] version."""
+    m = re.search(r'^\[workspace\.package\]$[^\[]*?^version\s*=\s*"(\d+)\.(\d+)\.(\d+)"', cargo_toml, re.M | re.S)
+    if not m:
+        sys.exit("Cargo.toml: no [workspace.package] version")
+    return tuple(int(x) for x in m.groups())
+
+
+def split_releases(notes, tags, complete, current):
+    """(shipped, drafts, warnings): shipped is [(version, date or "")] and drafts [version], newest
+    first. A release has shipped when it has a tag; without tags to go by (see release_tags), notes
+    for a version before the one `main` works toward count as shipped. Notes with no tag at or
+    after that version are a draft."""
+    shipped, drafts, warnings = [], [], []
+    for v in sorted(set(notes) | set(tags), reverse=True):
+        if v in tags or (not complete and v < current):
+            shipped.append((v, tags.get(v, "")))
+        elif v >= current:
+            drafts.append(v)
+        else:
+            warnings.append("release notes v{} have no tag and are older than {}: left off roadmap.html".format(
+                ver_str(v), ver_str(current)))
+    return shipped, drafts, warnings
+
+
+def parse_notes(text):
+    """A notes file as {"lead": [paragraph, ...], "sections": {title: [line, ...]}}. A "## " line
+    inside a code fence is text, not a heading."""
+    lead, sections, cur, fence = [], {}, None, None
+    for line in text.replace("\r\n", "\n").split("\n"):
+        m = MD_FENCE.match(line)
+        if fence:
+            s = line.strip()
+            if s and set(s) == {fence[0]} and len(s) >= len(fence):
+                fence = None
+        elif m:
+            fence = m.group(1)
+        elif line.startswith("## "):
+            cur = line[3:].strip()
+            sections[cur] = []
+            continue
+        (lead if cur is None else sections[cur]).append(line)
+    paragraphs = [" ".join(p.split()) for p in re.split(r"\n\s*\n", "\n".join(lead)) if p.strip()]
+    return {"lead": paragraphs, "sections": sections}
+
+
+def bullets(lines):
+    """The top-level list items of a section, each as one line."""
+    return [x[2:] for x in lines if x.startswith("- ")]
+
+
+def link_issues(fragment):
+    """`#123` → a link to the issue or pull request, in the text of an HTML fragment (not in code,
+    and not inside a link)."""
+    parts = HTML_KEEP.split(fragment)
+    for i in range(0, len(parts), 2):
+        parts[i] = ISSUE.sub(lambda m: '<a href="{}/issues/{}">#{}</a>'.format(REPO, m.group(1), m.group(1)), parts[i])
+    return "".join(parts)
+
+
+def issue_numbers(text):
+    """The issue and pull request numbers a Markdown text names, outside code."""
+    plain = "\n".join(MD_CODE_SPAN.sub(" ", line) for _, line in md_lines(text))
+    return {int(x) for x in ISSUE.findall(plain)}
+
+
+def notes_html(lines, link):
+    """A section of a notes file as HTML: the Markdown of md_blocks, plus fenced code."""
+    out, text, code, fence = [], [], [], None
+
+    def flush():
+        if any(x.strip() for x in text):
+            out.append(link_issues(md_blocks(text, link)))
+        del text[:]
+
+    for line in lines:
+        m = MD_FENCE.match(line)
+        if fence:
+            s = line.strip()
+            if s and set(s) == {fence[0]} and len(s) >= len(fence):
+                out.append("<pre><code>{}</code></pre>".format(html.escape("\n".join(code))))
+                fence, code = None, []
+            else:
+                code.append(line)
+        elif m:
+            flush()
+            fence = m.group(1)
+        else:
+            text.append(line)
+    flush()
+    if code:
+        out.append("<pre><code>{}</code></pre>".format(html.escape("\n".join(code))))
+    return "\n".join(out)
+
+
+def adr_ranges(lines):
+    """[(first, last)] of the decision records a release's "For developers" section calls new. The
+    notes write them as `ADR-311 to ADR-337`, `186–192 and 194–204`, or `125`."""
+    found = []
+    for line in lines:
+        m = ADR_BULLET.match(line)
+        if m:
+            # The first clause lists them; what follows is about their status or amendments.
+            clause = re.split(r"[.;(]|, none", m.group(1), maxsplit=1)[0]
+            found += [(int(a), int(b or a)) for a, b in ADR_SPAN.findall(clause)]
+    return found
+
+
+def release_areas(sections):
+    heads = []
+    for title in ("Highlights", "Fixes", "Security"):
+        for item in bullets(sections.get(title, [])):
+            m = re.match(r"\*\*(.+?)\*\*", item)
+            heads.append(m.group(1) if m else re.split(r"(?<=[.!?])\s", item, maxsplit=1)[0])
+    text = "\n".join(heads)
+    return [a for a, _, pattern in ROADMAP_AREAS
+            if re.search(pattern, text, re.I) or (a == "security" and "Security" in sections)]
+
+
+def _count(n, word):
+    return "{} {}{}".format(n, word, "" if n == 1 else "es" if word.endswith("x") else "s")
+
+
+def _notes_url(v):
+    return "{}deploy/release/notes/v{}.md".format(GH, ver_str(v))
+
+
+def _adr_chips(ranges, known):
+    chips, ids = [], []
+    for lo, hi in ranges:
+        have = ["ADR-{:03d}".format(n) for n in range(lo, hi + 1) if "ADR-{:03d}".format(n) in known]
+        if not have:
+            continue
+        ids += have
+        label = have[0] if len(have) == 1 else "{} to {}".format(have[0], have[-1])
+        chips.append('<a class="chip adr" href="{}">{}</a>'.format(adr_href(have[0]), label))
+    return chips, ids
+
+
+def release_card(v, date, notes, known, is_open):
+    """One shipped release as a <details>, so it opens without JavaScript. `notes` is None for a
+    release with a tag and no notes file."""
+    def adr_link(x):
+        return adr_href(x) if x in known else None
+
+    version = ver_str(v)
+    parsed = parse_notes(notes) if notes is not None else {"lead": [], "sections": {}}
+    sections = parsed["sections"]
+    areas = release_areas(sections)
+    labels = {a: label for a, label, _ in ROADMAP_AREAS}
+    lead = md_inline(parsed["lead"][0]) if parsed["lead"] else "No release notes file in the repository for this version."
+    counts = []
+    for title, word in (("Highlights", "highlight"), ("Fixes", "fix")):
+        if bullets(sections.get(title, [])):
+            counts.append(_count(len(bullets(sections[title])), word))
+    shown = "\n".join(parsed["lead"] + [x for t in ("Highlights", "Security", "Fixes", "Thanks") for x in sections.get(t, [])])
+    issues = issue_numbers(shown)
+    if issues:
+        counts.append("1 issue or PR" if len(issues) == 1 else "{} issues and PRs".format(len(issues)))
+    upgrading = next((t for t in sections if t.startswith("Upgrading")), None)
+    body = []
+    for extra in parsed["lead"][1:]:
+        if upgrading:
+            # The notes say "Read **Upgrading from X** below": here it is a link.
+            extra = extra.replace("**{}** below".format(upgrading),
+                                  "[{}]({}#{})".format(upgrading, _notes_url(v), gh_anchor(upgrading)))
+        body.append('<div class="callout warn"><p>{}</p></div>'.format(link_issues(md_inline(extra, adr_link))))
+    for title in ("Highlights", "Security", "Fixes", "Thanks"):
+        if title in sections:
+            body.append("<h3>{}</h3>{}".format(title, notes_html(sections[title], adr_link)))
+    chips, adr_ids = _adr_chips(adr_ranges(sections.get("For developers", [])), known)
+    if chips:
+        body.append('<p class="chips"><span class="muted small">Decisions recorded</span> {}</p>'.format(" ".join(chips)))
+    links = ['<a href="{}/releases/tag/v{}">v{} on GitHub</a>'.format(REPO, version, version)]
+    if upgrading:
+        links.append('<a href="{}#{}">{}</a>'.format(_notes_url(v), gh_anchor(upgrading), html.escape(upgrading)))
+    if "Known issues" in sections:
+        links.append('<a href="{}#known-issues">Known issues</a>'.format(_notes_url(v)))
+    links.append('<a href="#v{}">Link to this release</a>'.format(version))
+    body.append('<p class="small rm-links">{}</p>'.format(" · ".join(links)))
+    when = '<time datetime="{}">{}</time>'.format(date, long_date(date)) if date else ""
+    tags = "".join('<span class="chip area">{}</span>'.format(labels[a]) for a in areas)
+    return (
+        '<details class="card rm-card" id="{rid}" data-num="{num}" data-areas="{areas}" data-adrs="{adrs}"{open}>'
+        '<summary><span class="rm-head"><span id="v{ver}" class="rm-ver">v{ver}</span> {when}</span>'
+        '<span class="rm-lead">{lead}</span>'
+        '<span class="rm-meta">{tags}<span class="muted small">{counts}</span></span></summary>'
+        '<div class="rm-body">{body}</div></details>'
+    ).format(rid=ver_id(v), num=v[0] * 1000000 + v[1] * 1000 + v[2], areas=" ".join(areas), adrs=" ".join(adr_ids),
+             open=" open" if is_open else "", ver=version, when=when, lead=lead, tags=tags,
+             counts=" · ".join(counts), body="".join(body))
+
+
+def draft_card(v, notes, known):
+    """Notes on `main` that have no release yet."""
+    def adr_link(x):
+        return adr_href(x) if x in known else None
+
+    version = ver_str(v)
+    parsed = parse_notes(notes)
+    body = "".join("<h4>{}</h4>{}".format(t, notes_html(parsed["sections"][t], adr_link))
+                   for t in ("Highlights", "Fixes") if t in parsed["sections"])
+    lead = link_issues(md_inline(parsed["lead"][0], adr_link)) if parsed["lead"] else ""
+    return (
+        '<article class="card rm-dev" id="{rid}"><h3><span id="v{ver}">In development: v{ver}</span> '
+        '<span class="pill partial">draft on main</span></h3><p>{lead}</p>{body}'
+        '<p class="small">Not released yet, so this can still change. '
+        '<a href="{url}">The draft notes, with upgrade steps and known issues</a></p></article>'
+    ).format(rid=ver_id(v), ver=version, lead=lead, body=body, url=_notes_url(v))
+
+
+def cadence_svg(releases):
+    """A dot for each dated release, by date: [(version, date, highlights)]. "" with no dates."""
+    dated = sorted((datetime.datetime.strptime(d, "%Y-%m-%d").date(), v, n) for v, d, n in releases if d)
+    if not dated:
+        return ""
+    # From the month of the first release to just after the latest, so the right end isn't empty.
+    first, end = dated[0][0].replace(day=1), dated[-1][0] + datetime.timedelta(days=4)
+    months = [first]
+    while True:
+        m = months[-1]
+        following = datetime.date(m.year + m.month // 12, m.month % 12 + 1, 1)
+        if following > end:
+            break
+        months.append(following)
+    width, pad = 900, 24
+    span = (end - first).days
+
+    def x(day):
+        return pad + (day - first).days * (width - 2 * pad) / span
+
+    lanes, dots = [], []
+    for day, v, n in dated:
+        px = x(day)
+        # Releases close together are stacked, so every dot has its own 24 px to be selected by.
+        lane = next((i for i, used in enumerate(lanes) if px - used >= 26), len(lanes))
+        lanes[lane:lane + 1] = [px]
+        dots.append((px, lane, day, v, n))
+    height = 12 + 26 * len(lanes) + 26
+    base = height - 26
+    out = ['<div class="card rm-rail"><svg viewBox="0 0 {} {}" role="group" aria-label="Releases by date">'.format(width, height),
+           '<path d="M{0} {1} H{2}" class="rm-axis"/>'.format(pad, base, width - pad)]
+    for m in months:
+        anchor = "end" if x(m) > width - 90 else "start"  # a label at the edge stays inside it
+        out.append('<path d="M{0:.0f} {1} v6" class="rm-axis"/><text x="{0:.0f}" y="{2}" text-anchor="{3}" class="svg-sub">{4} {5}</text>'.format(
+            x(m), base, base + 20, anchor, MONTHS[m.month - 1][:3], m.year))
+    for px, lane, day, v, n in dots:
+        label = "v{}, {}".format(ver_str(v), long_date(day.isoformat()))
+        if n:
+            label += ", " + _count(n, "highlight")
+        out.append('<a href="#{0}" class="rm-dot"><title>{1}</title><circle class="rm-hit" cx="{2:.0f}" cy="{3}" r="12"/>'
+                   '<circle cx="{2:.0f}" cy="{3}" r="7"/></a>'.format(ver_id(v), label, px, base - 14 - 26 * lane))
+    out.append("</svg></div>")
+    return "".join(out)
+
+
+def roadmap_tasks(spec10):
+    """(ticked, total, {milestone number: [(task id, title) still open]}) of the top-level tasks."""
+    ticked = total = 0
+    open_tasks, milestone = {}, None
+    for line in spec10.split("\n"):
+        if line.startswith("## "):
+            m = re.match(r"## M(\d+)\b", line)
+            milestone = int(m.group(1)) if m else None
+        elif line.startswith("- [x]"):
+            ticked, total = ticked + 1, total + 1
+        elif line.startswith("- [ ]"):
+            total += 1
+            m = re.match(r"- \[ \] \*\*(T[0-9a-z.]+)\s+(.*?)\.?\*\*", line)
+            if milestone is not None:
+                task = (m.group(1), m.group(2)) if m else ("", re.sub(r"\*\*", "", line[5:]).strip())
+                open_tasks.setdefault(milestone, []).append(task)
+    return ticked, total, open_tasks
+
+
+def gate_left(gate_md):
+    """What docs/v1-gate.md says is left for 1.0: its "Left: ..." sentence, else the rows of its
+    tables that aren't marked as passing, else nothing."""
+    m = re.search(r"^## Next\s*$(.*?)(?=^## |\Z)", gate_md, re.M | re.S)
+    if m:
+        text = " ".join(m.group(1).split())
+        if "Left:" in text:
+            return [text[text.index("Left:") + 5:].strip()]
+    rows = []
+    for line in gate_md.split("\n"):
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if line.startswith("|") and len(cells) >= 2 and cells[-1][:1] in ("⏳", "⚠", "❌"):
+            rows.append("{}: {}".format(cells[0], cells[-1].lstrip("⏳⚠️❌ ")))
+    return rows
+
+
+def _task_list(tasks):
+    return "".join("<li>{}{}</li>".format(md_inline(title), ' <span class="muted small">{}</span>'.format(tid) if tid else "")
+                   for tid, title in tasks)
+
+
+def roadmap_next(drafts, notes, known, open_tasks, left):
+    spec = GH + "spec/10-roadmap-and-tasks.md"
+    out = [draft_card(v, notes[v], known) for v in drafts]
+    out.append('<div class="grid rm-next">')
+    gate = ['<article class="card"><h3>Still open before 1.0</h3>']
+    if open_tasks.get(10):
+        gate.append("<p>Open tasks of the v1.0 gate:</p><ul>{}</ul>".format(_task_list(open_tasks[10])))
+    if left:
+        gate.append("<p>What the gate report lists as left:</p><ul>{}</ul>".format(
+            "".join("<li>{}</li>".format(md_inline(x)) for x in left)))
+    gate.append('<p class="small"><a href="{}docs/v1-gate.md">The v1.0 gate, row by row</a> · '
+                '<a href="performance.html">Performance</a></p></article>'.format(GH))
+    out.append("".join(gate))
+    later = open_tasks.get(7, []) + open_tasks.get(8, [])
+    ideas = ['<article class="card"><h3>After 1.0, and your ideas</h3>']
+    if later:
+        ideas.append("<ul>{}</ul>".format(_task_list(later)))
+    else:
+        ideas.append("<p>Every task the roadmap lists under v1.x and v2 is ticked. The releases below thank the "
+                     "people whose reports and requests changed TelltaleDNS.</p>")
+    ideas.append('<p>Have an idea, or a router to support? <a href="{}/issues">Open an issue on GitHub</a>.</p>'
+                 '<p class="small"><a href="{}">The whole roadmap</a></p></article>'.format(REPO, spec))
+    out.append("".join(ideas))
+    out.append("</div>")
+    return "\n".join(out)
+
+
+def roadmap_summary(shipped, issues, adrs, ticked, total):
+    oldest, newest = shipped[-1][0], shipped[0][0]
+    latest = next((d for _, d in shipped if d), "")
+    accepted = sum(1 for a in adrs if a["status"].lower() == "accepted")
+    stats = [
+        (len(shipped), "releases", "v{} to v{}{}".format(ver_str(oldest), ver_str(newest),
+                                                         ", latest " + long_date(latest) if latest else ""),
+         REPO + "/releases"),
+        (len(issues), "issues and pull requests", "named in the release notes", REPO + "/issues"),
+        (len(adrs), "decision records", "{} accepted, the rest proposed or replaced".format(accepted), "decisions.html"),
+        ("{} of {}".format(ticked, total), "roadmap tasks ticked", "work past 1.0 included; a box can lag what has shipped",
+         GH + "spec/10-roadmap-and-tasks.md"),
+    ]
+    return '<div class="grid rm-stats">{}</div>'.format("".join(
+        '<a class="card" href="{}"><span class="rm-num">{}</span> <span class="rm-what">{}</span>'
+        '<span class="muted small">{}</span></a>'.format(href, num, what, detail)
+        for num, what, detail, href in stats))
+
+
+def render_roadmap(page, adrs, root=ROOT):
+    notes = load_notes(os.path.join(root, "deploy", "release", "notes"))
+    tags, complete = release_tags(root)
+    current = workspace_version(read(os.path.join(root, "Cargo.toml")))
+    shipped, drafts, warnings = split_releases(notes, tags, complete, current)
+    for w in warnings:
+        print("warning: " + w, file=sys.stderr)
+    drafts = [v for v in drafts if v in notes]
+    known = {a["id"] for a in adrs}
+    ticked, total, open_tasks = roadmap_tasks(read(os.path.join(root, "spec", "10-roadmap-and-tasks.md")))
+    gate = os.path.join(root, "docs", "v1-gate.md")
+    left = gate_left(read(gate)) if os.path.isfile(gate) else []
+
+    cards, dots, issues, documented = [], [], set(), 0
+    for i, (v, date) in enumerate(shipped):
+        text = notes.get(v)
+        cards.append(release_card(v, date, text, known, i < 2))
+        sections = parse_notes(text)["sections"] if text is not None else {}
+        documented += any(t.startswith("Upgrading") for t in sections) and "Known issues" in sections
+        issues |= issue_numbers(text or "")
+        dots.append((v, date, len(bullets(sections.get("Highlights", [])))))
+
+    empty = '<p class="muted">No releases found.</p>'
+    summary = roadmap_summary(shipped, issues, adrs, ticked, total) if shipped else empty
+    page = page.replace("<!-- @roadmap-summary -->", summary)
+    page = page.replace("<!-- @roadmap-cadence -->", cadence_svg(dots))
+    page = page.replace("<!-- @roadmap-next -->", roadmap_next(drafts, notes, known, open_tasks, left))
+    page = page.replace("<!-- @roadmap-areas -->", "".join(
+        '<button type="button" data-area="{}" aria-pressed="false">{}</button>'.format(a, label)
+        for a, label, _ in ROADMAP_AREAS))
+    page = page.replace("<!-- @roadmap-releases -->", "\n".join(cards) or empty)
+    return page.replace("<!-- @roadmap-documented -->", "{} of the {} releases".format(documented, len(shipped)))
 
 
 # REQ: API-011, DOC-006 (T3.11) — the glossary page, from the same file as the UI's "?" panels.
@@ -1528,11 +1984,12 @@ def selftest():
     site/test_docs_index.py (docs/index.py: the start page's contents list and stubs) and
     site/test_brand_mark.py (the four copies of the brand mark), site/test_gate_map.py (the tests of
     tools/gate: the change-to-tools map still describes the repository, ADR-314),
-    site/test_helm_push.py (the image workflow's chart push) and site/test_site_checks.py (the
-    alert-rule table, the order of the configuration page, the page tags and the sitemap)."""
+    site/test_helm_push.py (the image workflow's chart push), site/test_site_checks.py (the
+    alert-rule table, the order of the configuration page, the page tags and the sitemap) and
+    site/test_roadmap.py (the releases and roadmap page)."""
     import unittest
     sys.path.insert(0, SITE)
-    suite = unittest.defaultTestLoader.loadTestsFromNames(["test_docs_links", "test_docs_index", "test_brand_mark", "test_gate_map", "test_helm_push", "test_site_checks"])
+    suite = unittest.defaultTestLoader.loadTestsFromNames(["test_docs_links", "test_docs_index", "test_brand_mark", "test_gate_map", "test_helm_push", "test_site_checks", "test_roadmap"])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     sys.exit(0 if result.wasSuccessful() else 1)
 
@@ -1651,6 +2108,8 @@ def main():
             page = render_standards(page, data)
         if name == "nerds.html":
             page = render_nerds(page, arch, adrs, reqs)
+        if name == "roadmap.html":
+            page = render_roadmap(page, parse_adrs())
         page = enhance_doc_layout(name, page)
         # The decisions index and its part pages come from one template.
         generated = render_decisions(page, reqs) if name == "decisions.html" else {name: page}

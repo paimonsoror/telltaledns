@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Releases and roadmap — TelltaleDNS</title>
+<meta name="description" content="Every TelltaleDNS release with its highlights, fixes, and the people who reported them, the next release as drafted, and what is still open before 1.0. Built from the repository on every publish.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body data-page="roadmap">
+<!-- @header -->
+<main id="main">
+<div class="wrap">
+
+<section>
+  <p class="eyebrow">Project pulse</p>
+  <h1>Releases &amp; roadmap</h1>
+  <p class="lede">Built in the open, and tracked from issue to decision to release.</p>
+  <p class="muted">The releases and open items below are built from the repository's <a href="https://github.com/paimonsoror/telltaledns/tree/main/deploy/release/notes">release notes</a>, <a href="https://github.com/paimonsoror/telltaledns/blob/main/spec/10-roadmap-and-tasks.md">roadmap</a>, <a href="decisions.html">decision records</a> and <a href="https://github.com/paimonsoror/telltaledns/blob/main/docs/v1-gate.md">v1.0 gate report</a> each time this site is published.</p>
+<!-- @roadmap-summary -->
+<!-- @roadmap-cadence -->
+</section>
+
+<section id="next">
+  <h2>What's next</h2>
+<!-- @roadmap-next -->
+</section>
+
+<section id="releases">
+  <h2>Releases</h2>
+  <p class="muted">Each entry is that release's notes as they were written; a later release may have changed what it describes.</p>
+  <div class="rm-tools" hidden>
+    <label class="rm-search">Search <input type="search" id="rm-q" placeholder="DNSSEC, mirrors, #265, ADR-337…" autocomplete="off"></label>
+    <label>Order <select id="rm-sort"><option value="desc">Newest first</option><option value="asc">Oldest first</option></select></label>
+    <button type="button" id="rm-expand">Expand all</button>
+    <div class="rm-filter" role="group" aria-label="Area" id="rm-areas"><button type="button" data-area="" aria-pressed="true">All</button><!-- @roadmap-areas --></div>
+    <p class="muted small rm-count" id="rm-count" role="status" aria-live="polite"></p>
+  </div>
+  <div class="rm-list" id="rm-list">
+<!-- @roadmap-releases -->
+  </div>
+  <p class="muted" id="rm-empty" hidden>No release matches. Try fewer words, or another area.</p>
+</section>
+
+<section id="quality">
+  <h2>How a release ships</h2>
+  <ul>
+    <li><b>Green CI first.</b> The release workflow refuses to tag a commit whose CI run did not succeed: tests, the browser suite, chart installs on kind and k3d, and sign-in against Keycloak and Authentik. <a href="dev-gates.html#ci">What CI runs</a>.</li>
+    <li><b>Upgrades under load.</b> CI puts the last published edge build and the new build in one cluster, upgrades and goes back, while a client with two DNS servers keeps asking and must never fail a query.</li>
+    <li><b>Things you can check.</b> Release binaries come with a signed <code>SHA256SUMS</code> and a CycloneDX SBOM, and container images are signed with cosign. <a href="start.html#verify">Check what you run</a>.</li>
+    <li><b>Said up front.</b> <!-- @roadmap-documented --> have notes that say what to do when upgrading and what is known not to work.</li>
+  </ul>
+</section>
+
+</div>
+</main>
+<!-- @footer -->
+<script src="assets/roadmap.js" defer></script>
+</body>
+</html>
