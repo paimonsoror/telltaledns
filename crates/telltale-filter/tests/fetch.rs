@@ -18,7 +18,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use telltale_config::ListKind;
 use telltale_filter::fetch::{
     Client, FetchSettings, Fetcher, ListAddresses, ListMeta, ListSource, ListSpec, MirrorTable,
-    Outcome, Resolve, Store, content_hash, host_of, served,
+    Outcome, Proxy, Resolve, Store, content_hash, host_of, served,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -38,6 +38,8 @@ struct Reply {
     headers: Vec<(String, String)>,
     body: Vec<u8>,
     delay: Duration,
+    /// Send the headers, then wait this long before the body.
+    body_delay: Duration,
     /// Hold the answer until the test lets it go (`notify_one`, which counts even when it comes
     /// first), for a test whose outcome must not depend on how fast the machine is.
     hold: Option<Arc<Notify>>,
@@ -172,6 +174,8 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
     }
     head.push_str("\r\n");
     let _ = s.write_all(head.as_bytes()).await;
+    let _ = s.flush().await;
+    tokio::time::sleep(reply.body_delay).await;
     let _ = s.write_all(&reply.body).await;
     let _ = s.shutdown().await;
 }
@@ -2090,24 +2094,50 @@ struct Author {
     srv: Server,
     sites: Sites,
     table: MirrorTable,
+    /// Per host: how long before its headers, and then before its body.
+    slow: Slow,
 }
+
+type Slow = Arc<Mutex<HashMap<String, (Duration, Duration)>>>;
 
 impl Author {
     async fn new() -> Self {
         let sites: Sites = Arc::default();
         let held = sites.clone();
+        let slow: Slow = Arc::default();
+        let delays = slow.clone();
         let srv = serve(
             handler(move |req, _| {
                 let host = req.headers["host"].split(':').next().unwrap().to_owned();
                 let Some((code, body, etag)) = held.lock().unwrap().get(&host).cloned() else {
                     return status(404);
                 };
+                let (delay, body_delay) = delays
+                    .lock()
+                    .unwrap()
+                    .get(&host)
+                    .copied()
+                    .unwrap_or_default();
+                if code == NO_ANSWER {
+                    return Reply {
+                        hold: Some(Arc::new(Notify::new())),
+                        ..Reply::default()
+                    };
+                }
+                if code == 302 {
+                    return Reply {
+                        delay,
+                        ..status(code).header("Location", &body)
+                    };
+                }
                 if req.headers.get("if-none-match") == Some(&etag) {
                     return status(304);
                 }
                 Reply {
                     status: code,
                     body: body.into_bytes(),
+                    delay,
+                    body_delay,
                     ..Reply::default()
                 }
                 .header("ETag", &etag)
@@ -2123,7 +2153,19 @@ impl Author {
             base("codeberg.test"),
         ))
         .unwrap();
-        Self { srv, sites, table }
+        Self {
+            srv,
+            sites,
+            table,
+            slow,
+        }
+    }
+
+    fn delay(&self, host: &str, headers: Duration, body: Duration) {
+        self.slow
+            .lock()
+            .unwrap()
+            .insert(host.to_owned(), (headers, body));
     }
 
     fn set(&self, host: &str, code: u16, body: &str) {
@@ -3014,4 +3056,282 @@ async fn flt_020_a_configured_mirror_over_https() {
     assert_eq!(from.address, mirror);
     assert!(from.fallback);
     assert_eq!(f.store().read_source("l").unwrap(), b"||ads.example^\n");
+}
+
+// ---------------------------------------------------------------- response-header limit
+
+/// A site that takes the request and never answers ([`Author::set`]'s code).
+const NO_ANSWER: u16 = 0;
+/// The header limit of these tests, under a far longer `fetch_timeout_secs`.
+const HEAD: Duration = Duration::from_secs(2);
+/// Well past [`HEAD`], and short of [`patient`]'s timeout: the header limit ended the wait.
+const SOON: Duration = Duration::from_secs(15);
+
+fn patient() -> FetchSettings {
+    FetchSettings {
+        timeout: Duration::from_secs(20),
+        ..settings()
+    }
+}
+
+fn limited_with(dir: &std::path::Path, client: Client, head: Duration) -> Arc<Fetcher> {
+    let store = Store::open(dir).unwrap();
+    Arc::new(Fetcher::new(store, client, patient()).with_header_limit(head))
+}
+
+fn limited(dir: &std::path::Path) -> Arc<Fetcher> {
+    let client = Client::new(Arc::new(Loopback), &[]).unwrap();
+    limited_with(dir, client, HEAD)
+}
+
+/// An [`Author`] with the same list at all three sites.
+async fn three_sites() -> Author {
+    let a = Author::new().await;
+    for host in ["github.test", "gitlab.test", "codeberg.test"] {
+        a.set(host, 200, &published(10, 3));
+    }
+    a
+}
+
+/// `refresh_one`, which must end [`SOON`].
+async fn refreshed_soon(f: &Arc<Fetcher>, s: &ListSpec) -> Outcome {
+    let got = tokio::time::timeout(SOON, f.refresh_one(s)).await;
+    assert!(got.is_ok(), "the refresh waited past the header limit");
+    got.unwrap()
+}
+
+fn assert_no_response(f: &Fetcher) {
+    let why = meta_of(f, "l").primary_error.unwrap_or_default();
+    assert!(why.contains("no response"), "{why}");
+}
+
+/// REQ: FLT-020 — a `url` that takes the request and never answers gives way to a mirror after the
+/// header limit, not the whole timeout; it keeps its usual retries.
+#[tokio::test]
+async fn flt_020_a_url_that_never_answers_gives_way_within_the_header_limit() {
+    let a = three_sites().await;
+    a.set("github.test", NO_ANSWER, "");
+    let tmp = tempfile::tempdir().unwrap();
+    let f = limited(tmp.path());
+    let s = a.list("github.test");
+
+    assert_eq!(refreshed_soon(&f, &s).await, Outcome::Updated);
+    assert_eq!(a.asked(), ["github.test", "gitlab.test"]);
+    assert_eq!(from_of(&f, &s), mirror("gitlab.test", true));
+    assert_no_response(&f);
+
+    a.set("github.test", 200, &published(11, 3));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    a.asked();
+
+    // With a copy of its own from `url`: the configured retries, then a mirror with that copy.
+    a.set("github.test", NO_ANSWER, "");
+    a.set("gitlab.test", 200, &published(11, 3));
+    assert_eq!(refreshed_soon(&f, &s).await, Outcome::Unchanged);
+    assert_eq!(
+        a.asked(),
+        ["github.test", "github.test", "github.test", "gitlab.test"]
+    );
+}
+
+/// REQ: FLT-020, FLT-004 — Check now and Refresh now, which someone waits for.
+#[tokio::test]
+async fn flt_020_check_now_and_refresh_now_of_a_silent_url_end_at_the_header_limit() {
+    let a = three_sites().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let f = limited(tmp.path());
+    let s = a.list("github.test");
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    a.set("github.test", NO_ANSWER, "");
+    a.asked();
+
+    let why = tokio::time::timeout(SOON, f.read_now(&s))
+        .await
+        .expect("Check now waited past the header limit")
+        .unwrap_err();
+    assert!(why.contains("no response"), "{why}");
+    assert_eq!(a.asked(), ["github.test"]);
+
+    let got = tokio::time::timeout(SOON, f.refresh_now(&s))
+        .await
+        .expect("Refresh now waited past the header limit");
+    assert_eq!(got, Outcome::Unchanged);
+    assert_eq!(a.asked(), ["github.test", "gitlab.test"]);
+}
+
+/// REQ: FLT-020 — the limit is on the response headers only: a body that takes longer is
+/// downloaded whole, from `url`, through a redirect, and from a mirror.
+#[tokio::test]
+async fn flt_020_the_header_limit_never_cuts_off_a_slow_body() {
+    let a = three_sites().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let f = limited(tmp.path());
+    let s = a.list("github.test");
+    let slow = HEAD * 2;
+
+    a.delay("github.test", Duration::ZERO, slow);
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(from_of(&f, &s), primary(false));
+    assert_eq!(a.asked(), ["github.test"]);
+
+    a.set("github.test", 302, &a.url("cdn.test"));
+    a.set("cdn.test", 200, &published(11, 3));
+    a.delay("github.test", Duration::ZERO, Duration::ZERO);
+    a.delay("cdn.test", Duration::ZERO, slow);
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(a.asked(), ["github.test", "cdn.test"]);
+
+    a.set("github.test", 404, "");
+    a.set("gitlab.test", 200, &published(12, 3));
+    a.delay("gitlab.test", Duration::ZERO, slow);
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(from_of(&f, &s), mirror("gitlab.test", true));
+}
+
+/// REQ: FLT-020 — a list without other addresses has nowhere else to go: it waits for the headers
+/// as long as `fetch_timeout_secs` allows.
+#[tokio::test]
+async fn flt_020_a_list_without_mirrors_waits_the_whole_timeout_for_headers() {
+    let srv = serve(
+        handler(|_, _| Reply {
+            delay: HEAD * 2,
+            ..ok("a.com\n")
+        }),
+        None,
+    )
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let f = limited(tmp.path());
+    let s = spec("l", srv.url("http", "h", "/l"));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(srv.requests().len(), 1);
+}
+
+/// REQ: FLT-020 — one limit for the whole chain of redirects, not one per hop.
+#[tokio::test]
+async fn flt_020_the_header_limit_covers_every_redirect_hop() {
+    let a = three_sites().await;
+    a.set("github.test", 302, &a.url("cdn.test"));
+    a.set("cdn.test", 200, &published(10, 3));
+    // Each hop is inside the limit; both together aren't.
+    let hop = Duration::from_secs(3);
+    a.delay("github.test", hop, Duration::ZERO);
+    a.delay("cdn.test", hop, Duration::ZERO);
+    let tmp = tempfile::tempdir().unwrap();
+    let client = Client::new(Arc::new(Loopback), &[]).unwrap();
+    let f = limited_with(tmp.path(), client, Duration::from_secs(5));
+    let s = a.list("github.test");
+
+    assert_eq!(refreshed_soon(&f, &s).await, Outcome::Updated);
+    assert_eq!(a.asked(), ["github.test", "cdn.test", "gitlab.test"]);
+    assert_eq!(from_of(&f, &s), mirror("gitlab.test", true));
+    assert_no_response(&f);
+}
+
+/// Resolves to loopback, except that a lookup of a name starting `stuck` never ends.
+struct Stuck;
+
+impl Resolve for Stuck {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, String>> + Send + 'a>> {
+        Box::pin(async move {
+            if host.starts_with("stuck") {
+                std::future::pending::<()>().await;
+            }
+            Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
+        })
+    }
+}
+
+/// A server that takes connections and never says a word.
+async fn silent() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((sock, _)) = listener.accept().await {
+            held.push(sock);
+        }
+    });
+    addr
+}
+
+/// REQ: FLT-020 — the limit starts before the name lookup and covers the TLS handshake.
+#[tokio::test]
+async fn flt_020_the_header_limit_covers_the_name_lookup_and_tls() {
+    let mute = silent().await;
+    for url in [
+        "http://stuck.test/l/pro.txt".to_owned(),
+        format!("https://lists.test:{}/l/pro.txt", mute.port()),
+    ] {
+        let a = three_sites().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let client = Client::new(Arc::new(Stuck), &[]).unwrap();
+        let f = limited_with(tmp.path(), client, HEAD);
+        let mut s = a.list("github.test");
+        s.source = ListSource::Url(url.clone());
+
+        assert_eq!(refreshed_soon(&f, &s).await, Outcome::Updated, "{url}");
+        assert_eq!(a.asked(), ["gitlab.test"], "{url}");
+        assert_no_response(&f);
+    }
+}
+
+/// An HTTP `CONNECT` proxy that takes every tunnel to `to`.
+async fn connect_proxy(to: SocketAddr) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(sock.read_u8().await.ok()?);
+                }
+                sock.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.ok()?;
+                let mut server = tokio::net::TcpStream::connect(to).await.ok()?;
+                tokio::io::copy_bidirectional(&mut sock, &mut server)
+                    .await
+                    .ok()
+            });
+        }
+    });
+    port
+}
+
+/// REQ: FLT-020, OPS-004 — through an outbound proxy: a server that is silent behind it gives
+/// way to a mirror; a proxy that isn't reached in time doesn't, since every address goes
+/// through it (ADR-337 item 3).
+#[tokio::test]
+async fn flt_020_the_header_limit_through_a_proxy() {
+    let a = three_sites().await;
+    a.set("github.test", NO_ANSWER, "");
+    let proxied = |host: &str, port: u16| {
+        let proxy = Proxy::parse(&format!("http://{host}:{port}")).unwrap();
+        Client::new(Arc::new(Stuck), &[])
+            .unwrap()
+            .with_proxy(Some(proxy))
+    };
+    let s = a.list("github.test");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let port = connect_proxy(a.srv.addr).await;
+    let f = limited_with(tmp.path(), proxied("proxy.test", port), HEAD);
+    assert_eq!(refreshed_soon(&f, &s).await, Outcome::Updated);
+    assert_eq!(a.asked(), ["github.test", "gitlab.test"]);
+    assert_no_response(&f);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let f = limited_with(tmp.path(), proxied("stuck-proxy.test", port), HEAD);
+    let got = tokio::time::timeout(SOON, f.refresh_now(&s))
+        .await
+        .expect("Refresh now waited past the header limit");
+    let Outcome::Failed(why) = got else {
+        panic!("{got:?}");
+    };
+    assert!(why.starts_with("proxy stuck-proxy.test:"), "{why}");
+    assert!(why.contains("no response"), "{why}");
+    assert!(!why.contains("other addresses tried"), "{why}");
 }

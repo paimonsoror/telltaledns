@@ -163,6 +163,10 @@ pub enum Outcome {
     Held(String),
 }
 
+/// REQ: FLT-020 (ADR-337) — how long a list with other addresses waits for one of them to start
+/// answering (`[filter] fetch_timeout_secs` when that is less).
+const HEADER_LIMIT: Duration = Duration::from_secs(30);
+
 /// How many times one refresh may ask a URL list's source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Attempts {
@@ -266,6 +270,8 @@ pub struct Fetcher {
     /// will send when it ends: another refresh of a list that is refreshing (the schedule's,
     /// `SIGUSR1`'s, or Refresh now) waits for that one instead of downloading the list again.
     flights: Mutex<HashMap<String, watch::Receiver<Option<Outcome>>>>,
+    /// [`HEADER_LIMIT`], shorter in tests.
+    header_limit: Duration,
 }
 
 /// Takes a list's refresh off [`Fetcher::flights`] when it ends, or when it is stopped half way
@@ -297,7 +303,16 @@ impl Fetcher {
             started: unix_now(),
             rescheduled: Notify::new(),
             flights: Mutex::new(HashMap::new()),
+            header_limit: HEADER_LIMIT,
         }
+    }
+
+    /// A shorter [`HEADER_LIMIT`], for tests.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_header_limit(mut self, limit: Duration) -> Self {
+        self.header_limit = limit;
+        self
     }
 
     /// REQ: OPS-004, FLT-004 (ADR-240) — updates the outbound proxy used by future downloads.
@@ -590,7 +605,7 @@ impl Fetcher {
         match &spec.source {
             ListSource::Url(url) => {
                 let tries = 0..self.tries(attempts);
-                self.download(&spec.name, url, cond, spec.max_bytes, tries)
+                self.download(spec, url, cond, tries)
                     .await
                     .map_err(|m| m.message)
             }
@@ -765,9 +780,7 @@ impl Fetcher {
         } else {
             all
         };
-        let answer = self
-            .download(&spec.name, url, &cond, spec.max_bytes, 0..first)
-            .await;
+        let answer = self.download(spec, url, &cond, 0..first).await;
         let own = self
             .take_own(spec, url, meta, &cond, answer, trigger, now)
             .await;
@@ -787,9 +800,7 @@ impl Fetcher {
         };
         // A list with no copy yet: `url` gets the rest of its retries too.
         if !meta.has_content() && own.retryable && first < all {
-            let answer = self
-                .download(&spec.name, url, &cond, spec.max_bytes, first..all)
-                .await;
+            let answer = self.download(spec, url, &cond, first..all).await;
             if let Ok(got) = self
                 .take_own(spec, url, meta, &cond, answer, trigger, now)
                 .await
@@ -1022,9 +1033,7 @@ impl Fetcher {
             about_seen,
             cond,
         } = question(meta, f, against.as_deref(), supplied, cached);
-        let answer = self
-            .download(&spec.name, &f.url, &cond, spec.max_bytes, 0..1)
-            .await;
+        let answer = self.download(spec, &f.url, &cond, 0..1).await;
         let (data, etag, last_modified) = match answer {
             Ok(Response::NotModified) if !cond.is_empty() => {
                 let Some(seen) = seen.filter(|_| about_seen) else {
@@ -1286,18 +1295,23 @@ impl Fetcher {
     /// backoff), ending early at a failure that asking again can't change.
     async fn download(
         &self,
-        name: &str,
+        spec: &ListSpec,
         url: &str,
         cond: &Conditional,
-        max_bytes: u64,
         tries: std::ops::Range<u32>,
     ) -> Result<Response, Missed> {
+        // REQ: FLT-020 (ADR-337) — a list with somewhere else to go doesn't wait the whole
+        // timeout for an address to start answering; the download itself keeps all of it. A
+        // timeout that is no longer than the limit says so itself.
+        let header_limit = (!spec.addresses.fallbacks.is_empty()
+            && self.header_limit < self.settings.timeout)
+            .then_some(self.header_limit);
         let mut last = Missed::default();
         for attempt in tries {
             if attempt > 0 {
                 let delay = backoff(self.settings.backoff, attempt);
                 debug!(
-                    list = name,
+                    list = %spec.name,
                     attempt,
                     ?delay,
                     "retrying list download: {}",
@@ -1305,9 +1319,10 @@ impl Fetcher {
                 );
                 tokio::time::sleep(delay).await;
             }
-            match tokio::time::timeout(self.settings.timeout, self.client.get(url, cond, max_bytes))
-                .await
-            {
+            let get = self
+                .client
+                .get_with_header_limit(url, cond, spec.max_bytes, header_limit);
+            match tokio::time::timeout(self.settings.timeout, get).await {
                 Ok(Ok(resp)) => return Ok(resp),
                 Ok(Err(HttpError {
                     message,
