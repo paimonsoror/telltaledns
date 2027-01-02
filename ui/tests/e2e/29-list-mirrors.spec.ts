@@ -187,11 +187,20 @@ test('flt_020 the mirror that gave the copy in use is marked, and no other', asy
   await expect(addresses(page, 'e2e-block')).toHaveCount(3);
   await expect(marked).toHaveCount(0);
 
-  // A list that is off has no copy in use.
-  row = { enabled: false, servedFrom: from('codeberg.org', true) };
+  // A list that is off has no copy in use: no mirror is marked, and the row says neither which address nor a fallback.
+  row = { enabled: false, servedFrom: { ...from('codeberg.org', true), addressError: 'HTTP 503 Service Unavailable' } };
   await open();
   await expect(addresses(page, 'e2e-block')).toHaveCount(2);
   await expect(marked).toHaveCount(0);
+  await expect(rowOf(page, 'e2e-block').getByTestId('list-served-from')).toHaveCount(0);
+  await expect(rowOf(page, 'e2e-block').getByTestId('list-fallback')).toHaveCount(0);
+  await expect(rowOf(page, 'e2e-block')).not.toContainText('HTTP 503');
+
+  // A copy from the list's own address says nothing of another address's error (an earlier primary can still send one).
+  row = { servedFrom: { ...from('gitlab.com', false), addressError: 'HTTP 503 Service Unavailable' } };
+  await open();
+  await expect(rowOf(page, 'e2e-block').getByTestId('list-served-from')).toHaveText('Mirror: gitlab.com');
+  await expect(rowOf(page, 'e2e-block')).not.toContainText('HTTP 503');
 });
 
 async function viewerPage(browser: Browser, admin: Page): Promise<Page> {

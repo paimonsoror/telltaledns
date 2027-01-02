@@ -306,13 +306,11 @@
               <tr class:off={!l.enabled}>
                 <td>
                   <strong translate="no">{l.name}</strong>{#if !l.enabled} <span class="badge">{words.off}</span>{/if}{#if l.mode === 'shadow'} <span class="badge info" title={words.shadowTip}>{words.shadow}</span>{/if}
-                  <!-- REQ: FLT-020 — primary or mirror, for a list with more than one address. -->
-                  {#if l.servedFrom} <span class="badge {l.servedFrom.fallback ? 'warn' : 'info'}" data-testid="list-served-from">{servedText(l.servedFrom)}</span>{/if}
+                  <!-- REQ: FLT-020 — primary or mirror, for a list with more than one address. A list that is off has no copy in use. -->
+                  {#if l.enabled && l.servedFrom} <span class="badge {l.servedFrom.fallback ? 'warn' : 'info'}" data-testid="list-served-from">{servedText(l.servedFrom)}</span>{/if}
                   {#if advanced}<div class="muted small src" translate="no">{l.source}</div>{/if}
-                  {#if l.servedFrom?.fallback}
+                  {#if l.enabled && l.servedFrom?.fallback}
                     <div class="small warn-text" data-testid="list-fallback">{t('Using {host} instead; switched {when}.', { host: l.servedFrom.host, when: ago(l.servedFrom.sinceUnixSeconds) })}{#if l.servedFrom.addressError}{' '}{t('Its own address:')} <span translate="no">{l.servedFrom.addressError}</span>{/if}</div>
-                  {:else if l.servedFrom?.addressError && !l.error}
-                    <div class="small warn-text" data-testid="list-own-address">{t('Its own address:')} <span translate="no">{l.servedFrom.addressError}</span></div>
                   {/if}
                   {#if advanced && l.servedFrom && l.publishedUnixSeconds}<div class="muted small" data-testid="list-published">{t('List published {when}', { when: ago(l.publishedUnixSeconds) })}</div>{/if}
                   {#if l.error}<div class="small err" translate="no">{l.error}</div>{/if}
