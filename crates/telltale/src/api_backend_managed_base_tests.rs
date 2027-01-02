@@ -6764,4 +6764,25 @@ async fn flt_020_a_write_adds_no_unusable_mirror_and_keeps_a_stored_one() {
         .await
         .unwrap_err();
     assert!(e.detail.contains("mirrors[1]"), "{e:?}");
+
+    // A second spelling put before the stored one, or `url` moved onto a mirror's spelling, is
+    // refused too, although the address named is one the list already had.
+    let good = "https://b.example/x.txt";
+    n.write(
+        ManagedKind::List,
+        "mine",
+        Some(json!({ "url": url, "mirrors": [good] })),
+    )
+    .await
+    .unwrap();
+    for body in [
+        json!({ "url": url, "mirrors": ["https://B.Example/x.txt", good] }),
+        json!({ "url": "https://B.Example/x.txt", "mirrors": [good] }),
+    ] {
+        let e = n
+            .write(ManagedKind::List, "mine", Some(body))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, telltale_api::problem::Code::InvalidConfig, "{e:?}");
+    }
 }

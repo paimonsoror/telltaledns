@@ -9005,8 +9005,10 @@ fn mute_expiry(body: Option<&serde_json::Value>) -> Result<(), Problem> {
         })
 }
 
-/// REQ: FLT-020, API-002 — refuses the list `name` as written (`after`) when a mirror it didn't
-/// have (`before`) is one [`telltale_config::mirrors::mirror_problems`] names.
+/// REQ: FLT-020, API-002 — refuses the list `name` as written (`after`) when
+/// [`telltale_config::mirrors::mirror_problems`] finds something it didn't find before the write.
+/// It compares what is found, not which addresses are new: of two spellings of one address the
+/// later is named, which after a reorder or a changed `url` can be one the list already had.
 fn new_mirrors_guard(
     name: &str,
     before: &telltale_config::Config,
@@ -9016,14 +9018,18 @@ fn new_mirrors_guard(
     let Some(at) = find(after) else {
         return Ok(());
     };
-    let list = &after.list[at];
-    let had = find(before)
-        .and_then(|i| before.list[i].mirrors.as_deref())
-        .unwrap_or_default();
-    let refused: Vec<String> = telltale_config::mirrors::mirror_problems(list)
+    let found = |l: &telltale_config::FilterList| {
+        let mirrors = l.mirrors.as_deref().unwrap_or_default();
+        telltale_config::mirrors::mirror_problems(l)
+            .into_iter()
+            .filter_map(|(i, why)| Some((i, mirrors.get(i)?.clone(), why)))
+            .collect::<Vec<_>>()
+    };
+    let had = find(before).map_or_else(Vec::new, |i| found(&before.list[i]));
+    let refused: Vec<String> = found(&after.list[at])
         .into_iter()
-        .filter(|(i, _)| list.mirrors.as_ref().is_some_and(|m| !had.contains(&m[*i])))
-        .map(|(i, why)| format!("list[{at}].mirrors[{i}]: {why}"))
+        .filter(|(_, m, why)| !had.iter().any(|(_, n, w)| n == m && w == why))
+        .map(|(i, _, why)| format!("list[{at}].mirrors[{i}]: {why}"))
         .collect();
     if refused.is_empty() {
         Ok(())
