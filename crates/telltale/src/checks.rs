@@ -737,6 +737,27 @@ mod tests {
         assert!(asked.is_err(), "nothing was asked");
     }
 
+    /// REQ: FLT-020, API-002 — a very long `mirrors` is refused by its length, at once, whether or
+    /// not the caller's mirrors would be asked.
+    #[tokio::test]
+    async fn flt_020_check_list_refuses_a_huge_mirror_list_at_once() {
+        let mut mirrors: Vec<String> = (0..20_000)
+            .map(|i| format!("https://a.example/{i}"))
+            .collect();
+        mirrors.push("http://a.example/plain".into());
+        for try_mirrors in [true, false] {
+            let body =
+                serde_json::json!({ "url": "http://127.0.0.1:9/list.txt", "mirrors": mirrors });
+            let started = std::time::Instant::now();
+            let e = list(&cfg(), body, try_mirrors).await.expect_err("refused");
+            assert_eq!(e.status, 422);
+            let said = format!("{e:?}");
+            assert!(said.contains("mirrors: at most 4 mirrors"), "{said:.300}");
+            assert!(!said.contains("mirrors["), "no address was looked at");
+            assert!(started.elapsed() < Duration::from_secs(10));
+        }
+    }
+
     /// REQ: FLT-020, API-002 — a mirror is asked under the same guard as the list itself: a
     /// link-local or cloud-metadata address is refused.
     #[tokio::test]

@@ -137,8 +137,11 @@ pub fn mirror_errors(list: &FilterList) -> Vec<(Option<usize>, String)> {
     if list.url.is_none() {
         out.push((None, "set `mirrors` only on a list with a `url`".to_owned()));
     }
+    // Nothing else is said of a list that is too long: no address of it is looked at, however
+    // many there are.
     if mirrors.len() > MAX_LIST_MIRRORS {
         out.push((None, format!("at most {MAX_LIST_MIRRORS} mirrors")));
+        return out;
     }
     let mut seen = std::collections::HashSet::new();
     for (i, m) in mirrors.iter().enumerate() {
@@ -172,6 +175,11 @@ pub fn mirror_errors(list: &FilterList) -> Vec<(Option<usize>, String)> {
 pub fn mirror_problems(list: &FilterList) -> Vec<(usize, &'static str)> {
     let mirrors = list.mirrors.as_deref().unwrap_or_default();
     let mut out = Vec::new();
+    // Each is compared with every earlier one: a list that is too long to be taken
+    // ([`mirror_errors`]) isn't looked at.
+    if mirrors.len() > MAX_LIST_MIRRORS {
+        return out;
+    }
     for (i, m) in mirrors.iter().enumerate() {
         let m = m.as_str();
         // Anything else that is wrong with it is an error of the loader's.
@@ -693,6 +701,35 @@ mod tests {
                 loaded.warnings
             );
         }
+    }
+
+    /// REQ: FLT-020 — a very long `mirrors` is refused by its length alone: no address of it is
+    /// looked at or compared with another, for a file, a write or a draft.
+    #[test]
+    fn flt_020_an_oversized_mirror_list_is_refused_before_any_address_is_looked_at() {
+        let mut mirrors: Vec<String> = (0..20_000)
+            .map(|i| format!("'https://a.example/{i}'"))
+            .collect();
+        // Each of these would be named if an address were looked at.
+        mirrors.push("'http://a.example/plain'".into());
+        mirrors.push("'https://b..example/x'".into());
+        let toml = format!(
+            "[[list]]\nname = \"l\"\nurl = \"https://a.example/l.txt\"\nmirrors = [{}]\n",
+            mirrors.join(",")
+        );
+        let started = std::time::Instant::now();
+        let refused = crate::Loader::new()
+            .toml_str("t", toml)
+            .load()
+            .expect_err("more than 4 mirrors don't load");
+        let said = format!("{refused:?}");
+        assert!(said.contains("at most 4 mirrors"), "{said}");
+        assert!(!said.contains("mirrors["), "no address was looked at");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     /// REQ: FLT-020 — the new keys are not written at their defaults, so a file or a shared

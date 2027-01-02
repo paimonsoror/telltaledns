@@ -1024,3 +1024,36 @@ async fn flt_020_an_agents_draft_check_asks_no_mirror() {
     assert!(!v["mirrors"].to_string().contains("secret-path"), "{v}");
     assert_eq!(*asked.lock().unwrap(), 1);
 }
+
+/// REQ: FLT-020, API-002 — a write, a dry run or a draft check with a very long `mirrors` is
+/// refused by its length, at once.
+#[tokio::test]
+async fn flt_020_a_write_or_draft_check_with_a_huge_mirror_list_is_refused_at_once() {
+    let n = Node::new(telltale_config::Config::default());
+    let mut mirrors: Vec<String> = (0..20_000)
+        .map(|i| format!("https://a.example/{i}"))
+        .collect();
+    mirrors.push("http://a.example/plain".into());
+    mirrors.push("https://b..example/x".into());
+    let body = serde_json::json!({ "url": "https://lists.example/list.txt", "mirrors": mirrors });
+    for (method, uri) in [
+        ("PUT", "/api/v1/lists/web?dryRun=true"),
+        ("PUT", "/api/v1/lists/web"),
+        ("POST", "/api/v1/checks/list"),
+    ] {
+        let started = std::time::Instant::now();
+        let (s, v) = n.send(method, uri, &n.operator, Some(body.clone())).await;
+        let said = v.to_string();
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {said:.300}");
+        assert!(said.contains("at most 4 mirrors"), "{uri}: {said:.300}");
+        assert!(
+            !said.contains("mirrors["),
+            "{uri}: an address was looked at"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{uri}: {:?}",
+            started.elapsed()
+        );
+    }
+}
