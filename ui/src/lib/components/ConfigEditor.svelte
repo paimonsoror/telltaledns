@@ -127,7 +127,7 @@
     /** A button on each row (T9.6: "Send test"); `run` returns what to show. */
     rowAction?: { label: string; run: (name: string) => Promise<{ ok: boolean; text: string }> };
     /** A button in the form that tries the draft before saving (T9.12: "Test it"). */
-    formAction?: { label: string; run: (body: Record<string, unknown>) => Promise<{ ok: boolean; text: string }> };
+    formAction?: { label: string; run: (body: Record<string, unknown>) => Promise<{ ok: boolean; text: string; warn?: boolean }> };
     /** One entry that always exists (the rate limit): no Add, and no Remove, only Revert to the file. */
     singleton?: boolean;
     revision?: number;
@@ -177,7 +177,8 @@
     /** A warning about the draft, announced when it appears (FLT-019: a list that replaces a built-in's). */
     warn?: (values: Record<string, unknown>, name: string) => string | null;
   } = $props();
-  let formOut = $state<{ ok: boolean; text: string } | null>(null);
+  // `warn`: it works, and something beside it doesn't (FLT-020: a list's mirror).
+  let formOut = $state<{ ok: boolean; text: string; warn?: boolean } | null>(null);
   async function runFormAction() {
     if (!formAction || !editing) return;
     formOut = { ok: true, text: t('Testing…') };
@@ -763,7 +764,7 @@
           </div>
         {/if}
         {#if formOut}
-          <p class="notice small {formOut.ok ? 'ok' : 'bad'}" data-testid="form-action-result" role="status">
+          <p class="notice small {formOut.ok ? (formOut.warn ? 'warn' : 'ok') : 'bad'}" data-testid="form-action-result" role="status">
             {formOut.text}
           </p>
         {/if}

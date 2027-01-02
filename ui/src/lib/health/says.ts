@@ -89,6 +89,9 @@ const REASONS: Table = {
       ? tn('The certificate for {target} expired {days} day ago', 'The certificate for {target} expired {days} days ago', count(p.days), { target: s(p.target), days: n(p.days) })
       : undefined,
   list_failing: (p) => (has(p, 'list') ? t('List {list} fails to download', { list: s(p.list) }) : undefined),
+  // REQ: FLT-020, OBS-040 — a list long on another address's copy than its own.
+  list_on_fallback: (p) =>
+    has(p, 'list', 'host') ? t('List {list} has used a copy from {host}, not from its own address, for over a day', { list: s(p.list), host: s(p.host) }) : undefined,
   // REQ: CLU-005, FLT-004, OBS-040 (ADR-335) — a new primary keeps the filter it took over until it has a current copy of every list in it.
   filter_waiting_for_lists: (p) =>
     has(p, 'lists') ? t('The filter is still the one this node took over as primary, so list and filter changes wait until it has a current copy of: {lists}. Make those downloads work (Refresh now takes a list that really is shorter), or disable or remove the lists. A much shorter or older copy from a mirror doesn’t count, also with Refresh now: to use it, set the list’s “Download from” to the mirror’s address.', { lists: s(p.lists) }) : undefined,
@@ -240,6 +243,10 @@ const CHECKS: Table = {
   lists_failing: (p) =>
     has(p, 'failing', 'stale')
       ? tn('{failing} list fails to update, {stale} stopped changing', '{failing} lists fail to update, {stale} stopped changing', count(p.failing), { failing: n(p.failing), stale: n(p.stale) })
+      : undefined,
+  lists_on_fallback: (p) =>
+    has(p, 'count')
+      ? tn('{count} list has used another address than its own for over a day', '{count} lists have used another address than their own for over a day', count(p.count), { count: n(p.count) })
       : undefined,
   storage: (p) => {
     if (!has(p, 'openErrors', 'writeErrors', 'readErrors')) return undefined;

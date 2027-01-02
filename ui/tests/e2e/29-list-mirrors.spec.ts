@@ -158,7 +158,7 @@ test('flt_020 the mirrors of a list open under its row, by keyboard too, and sta
 
 test('flt_020 the mirror that gave the copy in use is marked, and no other', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  const from = (host: string, fallback: boolean) => ({ role: 'mirror', host, fallback });
+  const from = (host: string, fallback: boolean, mirrorIndex?: number) => ({ role: 'mirror', host, fallback, mirrorIndex });
   let row: Record<string, unknown> = {};
   await mock(page, () => ({ 'e2e-block': { mirrors: [GITLAB, CODEBERG], mirrorsFrom: 'known', ...row } }));
   await signIn(page);
@@ -171,7 +171,7 @@ test('flt_020 the mirror that gave the copy in use is marked, and no other', asy
   };
   const marked = details.locator('li').filter({ has: page.getByTestId('list-mirror-in-use') });
 
-  row = { servedFrom: from('codeberg.org', true) };
+  row = { servedFrom: from('codeberg.org', true, 1) };
   await open();
   await expect(marked).toHaveCount(1);
   await expect(marked).toHaveText(`${CODEBERG} in use`);
@@ -181,14 +181,20 @@ test('flt_020 the mirror that gave the copy in use is marked, and no other', asy
   await open();
   await expect(marked).toHaveCount(0);
 
-  // The API names only the host: two mirrors on it leave both unmarked.
-  row = { mirrors: [OWN.replace('ads-and', 'ads-or'), OWN, CODEBERG], mirrorsFrom: 'configured', servedFrom: from('mirror.example.net', true) };
+  // Two mirrors on one host: the API says which by its place.
+  row = { mirrors: [OWN.replace('ads-and', 'ads-or'), OWN, CODEBERG], mirrorsFrom: 'configured', servedFrom: from('mirror.example.net', true, 1) };
   await open();
   await expect(addresses(page, 'e2e-block')).toHaveCount(3);
+  await expect(marked).toHaveCount(1);
+  await expect(marked).toHaveText(`${OWN} in use`);
+
+  // A node on an earlier version names the host only: nothing is marked, rather than a guess.
+  row = { servedFrom: from('codeberg.org', true) };
+  await open();
   await expect(marked).toHaveCount(0);
 
   // A list that is off has no copy in use: no mirror is marked, and the row says neither which address nor a fallback.
-  row = { enabled: false, servedFrom: { ...from('codeberg.org', true), addressError: 'HTTP 503 Service Unavailable' } };
+  row = { enabled: false, servedFrom: { ...from('codeberg.org', true, 1), addressError: 'HTTP 503 Service Unavailable' } };
   await open();
   await expect(addresses(page, 'e2e-block')).toHaveCount(2);
   await expect(marked).toHaveCount(0);
@@ -201,6 +207,77 @@ test('flt_020 the mirror that gave the copy in use is marked, and no other', asy
   await open();
   await expect(rowOf(page, 'e2e-block').getByTestId('list-served-from')).toHaveText('Mirror: gitlab.com');
   await expect(rowOf(page, 'e2e-block')).not.toContainText('HTTP 503');
+});
+
+test('flt_020 Refresh now says the copy came from a mirror and why, and Check now names no source of its own', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const servedFrom = { role: 'mirror', host: 'codeberg.org', fallback: true, mirrorIndex: 1 };
+  const why = 'connect 192.0.2.7:443: Connection refused (os error 111), after a-very-long-explanation-without-any-space-in-it-at-all';
+  let answer: Record<string, unknown> = {};
+  await page.route('**/api/v1/lists/e2e-block/*', async (r) => {
+    const op = r.request().url().endsWith('/check') ? 'check' : 'refresh';
+    await r.fulfill({ json: { list: 'e2e-block', node: 'home', op, ok: true, outcome: 'unchanged', detail: 'the stored copy is current', elapsedMs: 12, warnings: [], enabled: true, rules: 2, ...answer } });
+  });
+  await signIn(page);
+  await page.goto('/#/lists');
+  const refresh = rowOf(page, 'e2e-block').getByTestId('list-refresh-now');
+  const notice = page.getByTestId('list-now-notice');
+
+  answer = { servedFrom: { ...servedFrom, addressError: why } };
+  await refresh.click();
+  await expect(notice).toHaveClass(/\bwarn\b/);
+  await expect(notice.locator('p').first()).toHaveText(`Refreshed from codeberg.org; its own address: ${why}`);
+  await expect(notice).not.toContainText('failed');
+  await page.setViewportSize({ width: 360, height: 800 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  await page.setViewportSize({ width: 1280, height: 900 });
+
+  answer = { servedFrom };
+  await refresh.click();
+  await expect(notice.locator('p').first()).toHaveText('Refreshed from codeberg.org, not from its own address.');
+  await expect(notice).toHaveClass(/\bwarn\b/);
+
+  answer = { servedFrom: { role: 'primary', host: 'lists.example', fallback: false } };
+  await refresh.click();
+  await expect(notice.locator('p').first()).toHaveText('Refreshed: the stored copy is current.');
+  await expect(notice).toHaveClass(/\bok\b/);
+
+  // A check asks the list's own address: where the stored copy came from isn't its source.
+  answer = { servedFrom };
+  await rowOf(page, 'e2e-block').getByTestId('list-check-now').click();
+  await expect(notice.locator('p').first()).toContainText('Works: 2 rules');
+  await expect(notice).toHaveClass(/\bok\b/);
+  await expect(page.getByTestId('list-now-served')).toHaveCount(0);
+});
+
+test('flt_020 Test it says what each mirror gave, by place and host', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  let mirrors: Record<string, unknown>[] = [];
+  await page.route('**/api/v1/checks/list', async (r) => {
+    await r.fulfill({ json: { ok: true, detail: '2 rules from 2 lines (0 invalid, 0 unsupported)', elapsedMs: 7, rules: 2, warnings: [], ...(mirrors.length ? { mirrors } : {}) } });
+  });
+  await signIn(page);
+  await page.goto('/#/lists');
+  await page.getByRole('button', { name: 'Add list' }).click();
+  await page.getByRole('textbox', { name: 'Name', exact: true }).fill('e2e-tried');
+  await page.getByRole('textbox', { name: 'Download from' }).fill('https://lists.example.org/ads.txt');
+  const test_it = page.getByRole('button', { name: 'Test it' });
+  const result = page.getByTestId('form-action-result');
+
+  await test_it.click();
+  await expect(result).toContainText('Works: 2 rules from 2 lines');
+  await expect(result).not.toContainText('Mirrors:');
+  await expect(result).toHaveClass(/\bok\b/);
+
+  mirrors = [
+    { index: 0, host: 'codeberg.org', ok: true, rules: 2 },
+    { index: 1, host: 'a-rather-long-mirror-host-name.of-some-cdn.example.net:8443', ok: false, error: 'HTTP 404 Not Found' },
+  ];
+  await test_it.click();
+  await expect(result).toContainText('Mirrors: 1. codeberg.org: 2 rules; 2. a-rather-long-mirror-host-name.of-some-cdn.example.net:8443: HTTP 404 Not Found.');
+  await expect(result).toHaveClass(/\bwarn\b/);
+  await page.setViewportSize({ width: 360, height: 800 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 });
 
 async function viewerPage(browser: Browser, admin: Page): Promise<Page> {
