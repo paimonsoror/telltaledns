@@ -4294,6 +4294,7 @@ impl Backend for ApiBackend {
             stored_refused: stored_refused.as_deref(),
             // REQ: OBS-015, OBS-003 (ADR-297) — its query log can't be written.
             query_log: self.src.qlog.as_ref().and_then(|q| q.failing_now()),
+            now_s: crate::pipeline::unix_now(),
         });
         // REQ: FLT-005, CLU-002 (ADR-220) — its groups follow another site than `[cluster] site` says.
         reasons.extend(crate::site_scope::reasons(
@@ -4800,6 +4801,7 @@ impl Backend for ApiBackend {
     fn check_list(
         &self,
         body: serde_json::Value,
+        try_mirrors: bool,
     ) -> telltale_api::BoxFuture<Result<telltale_api::model::CheckResult, Problem>> {
         let cfg = self.src.config.load_full();
         // REQ: API-002, FLT-004 (ADR-261) — as for an upstream, above.
@@ -4808,7 +4810,7 @@ impl Backend for ApiBackend {
             Err(e) => return Box::pin(async move { Err(e) }),
         };
         Box::pin(async move {
-            match crate::checks::list(&cfg, body).await {
+            match crate::checks::list(&cfg, body, try_mirrors).await {
                 Ok(mut r) => {
                     restored.scrub_check(&mut r);
                     Ok(r)
@@ -4829,8 +4831,8 @@ impl Backend for ApiBackend {
         Box::pin(crate::list_now::run(Arc::clone(&self.src), w))
     }
 
-    fn list_now_deadline(&self) -> std::time::Duration {
-        crate::list_now::deadline(&self.src.config.load())
+    fn list_now_deadline(&self, name: &str, refresh: bool) -> std::time::Duration {
+        crate::list_now::deadline(&self.src.config.load(), name, refresh)
     }
 
     // REQ: OBS-024 (T13.1) — a candidate shared configuration against the one in effect, over

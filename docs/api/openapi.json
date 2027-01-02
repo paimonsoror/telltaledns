@@ -3309,7 +3309,7 @@
           "config"
         ],
         "summary": "Check a draft list before saving it (API-002, T9.12).",
-        "description": "The body has the same fields as `PUT /api/v1/lists/{name}` (`name` optional): a `url` is\ndownloaded from this node (with `[filter]`'s size limit and timeout), or `rules` are taken\nas they are, then parsed as the compiler would. Answers with the rules found, the lines it\ncouldn't use, and the time. Nothing is saved or compiled; the check is audited. `path`\nlists are checked when saved. Needs the operator role (agents: `config:write:lists`).",
+        "description": "The body has the same fields as `PUT /api/v1/lists/{name}` (`name` optional): a `url` is\ndownloaded from this node (with `[filter]`'s size limit and timeout), or `rules` are taken\nas they are, then parsed as the compiler would. Answers with the rules found, the lines it\ncouldn't use, and the time. Nothing is saved or compiled; the check is audited. `path`\nlists are checked when saved. The draft's own `mirrors` are downloaded too, one at a time and\n30 seconds for all of them together, and answered in `mirrors` by place and host; `ok` is\nabout `url` alone. More than 4 of them, or one that saving would refuse, is a 422 before\nanything is downloaded. Needs the operator role (agents: `config:write:lists`; for an agent\nno mirror is downloaded and `mirrors` is absent).",
         "operationId": "check_list",
         "requestBody": {
           "content": {
@@ -7814,7 +7814,7 @@
           "config"
         ],
         "summary": "Check one configured list now, changing nothing (FLT-004, ADR-206).",
-        "description": "Downloads the saved list's source once, the way its refresh would (the same size limit,\ntimeout and refusal of link-local addresses, one attempt, without validators), or reads its\nfile or rules, then makes a refresh's checks and parses it as the compiler would. Answers with\n`ok`, what a refresh would do now (`outcome`), the rules, the lines it couldn't use (up to 10,\nwith why), the size and the time, and the node that ran it. Nothing is stored and the list's\nstate is unchanged. Runs where lists are downloaded: in a cluster, the primary (a replica asks\nit). A list that is off is checked too, and the answer says so (`enabled`). At most one check\nof a list every 10 seconds, and two checks or refreshes at once, per node (429 with\n`Retry-After`). Needs the operator role (agents: `config:write:lists`; an agent gets how many\nlines couldn't be used and why, never text of the lines, nor why a download failed); audited\nas `list.check`. For a list read from a local file, only an administrator sees its lines and\nwhat went wrong reading it (ADR-180): anyone else is told only whether it worked.",
+        "description": "Downloads the saved list's source once, the way its refresh would (the same size limit,\ntimeout and refusal of link-local addresses, one attempt, without validators), or reads its\nfile or rules, then makes a refresh's checks and parses it as the compiler would. Answers with\n`ok`, what a refresh would do now (`outcome`), the rules, the lines it couldn't use (up to 10,\nwith why), the size and the time, and the node that ran it. For a list with mirrors,\n`servedFrom` says where the copy in use came from (the check itself asks `url` only), and a\nfailed check of a list on another address's copy says so in `detail`. Nothing is stored and the list's\nstate is unchanged. Runs where lists are downloaded: in a cluster, the primary (a replica asks\nit). A list that is off is checked too, and the answer says so (`enabled`). At most one check\nof a list every 10 seconds, and two checks or refreshes at once, per node (429 with\n`Retry-After`). Needs the operator role (agents: `config:write:lists`; an agent gets how many\nlines couldn't be used and why, never text of the lines, nor why a download failed, now or\nwhen the copy in use was taken); audited\nas `list.check`. For a list read from a local file, only an administrator sees its lines and\nwhat went wrong reading it (ADR-180): anyone else is told only whether it worked.",
         "operationId": "check_now",
         "parameters": [
           {
@@ -7877,7 +7877,7 @@
           "config"
         ],
         "summary": "Refresh one configured list now (FLT-004, ADR-206).",
-        "description": "The list's own refresh, as the schedule makes it, at once and for this list only: a\nconditional request (an unchanged list costs one small request), stored and compiled into the\nfilter only when the content changed. One attempt: no retries (the schedule's refreshes keep\nthem). A success is recorded as a scheduled one is: it clears the list's error, its failure\ncount and its retry backoff. A failure or a held download records only why (shown at once)\nand counts no failure: the failure count and the retry ladder stay as they were, and the next\nautomatic refresh or retry is never later than it was. After a failure on a list that was\nhealthy and isn't held, the schedule refreshes it again 5 minutes after the press, which\nclears the error if the source is back and counts as a failure if it isn't. A held download\nschedules nothing and cancels a refresh an earlier failed press brought forward, and a failed\npress on a held list schedules nothing either (the second look is the next scheduled refresh,\nor another press). A list held for\nshrinking (ADR-147) is taken while its source still serves the content that was held. A file\nlist is read again, inline rules are taken again. The other lists are left alone. Answers with\n`outcome` (`updated`, `unchanged`, `held`, `failed`), the list's `state` afterwards, the stored\ncopy's size and lines, the time, and the node that ran it. Runs where lists are downloaded: in\na cluster, the primary (a replica asks it). A list that is off is refreshed too (its copy is\nkept for when it's switched on). At most one refresh of a list every 10 seconds, and two\nchecks or refreshes at once, per node (429 with `Retry-After`). If a refresh of the list was\nalready under way, the answer waits for it, at most a download's time limit and a minute: then\n503 with `Retry-After: 30` (it goes on). Needs the operator role; agent tokens are refused (it\nis an operator's button). Audited as `list.refresh`. For a list read from a local file, only an\nadministrator sees what went wrong reading it (ADR-180).",
+        "description": "The list's own refresh, as the schedule makes it, at once and for this list only: a\nconditional request (an unchanged list costs one small request), stored and compiled into the\nfilter only when the content changed. One attempt: no retries (the schedule's refreshes keep\nthem). A success is recorded as a scheduled one is: it clears the list's error, its failure\ncount and its retry backoff. A failure or a held download records only why (shown at once)\nand counts no failure: the failure count and the retry ladder stay as they were, and the next\nautomatic refresh or retry is never later than it was. After a failure on a list that was\nhealthy and isn't held, the schedule refreshes it again 5 minutes after the press, which\nclears the error if the source is back and counts as a failure if it isn't. A held download\nschedules nothing and cancels a refresh an earlier failed press brought forward, and a failed\npress on a held list schedules nothing either (the second look is the next scheduled refresh,\nor another press). A list held for\nshrinking (ADR-147) is taken while its source still serves the content that was held. A file\nlist is read again, inline rules are taken again. The other lists are left alone. Answers with\n`outcome` (`updated`, `unchanged`, `held`, `failed`), the list's `state` afterwards, the stored\ncopy's size and lines, the time, and the node that ran it. Runs where lists are downloaded: in\na cluster, the primary (a replica asks it). A list that is off is refreshed too (its copy is\nkept for when it's switched on). At most one refresh of a list every 10 seconds, and two\nchecks or refreshes at once, per node (429 with `Retry-After`). If a refresh of the list was\nalready under way, the answer waits for it, at most a download's time limit for each of the\nlist's addresses and a minute: then\n503 with `Retry-After: 30` (it goes on). Needs the operator role; agent tokens are refused (it\nis an operator's button). Audited as `list.refresh`. For a list read from a local file, only an\nadministrator sees what went wrong reading it (ADR-180).",
         "operationId": "refresh_now",
         "parameters": [
           {
@@ -12952,7 +12952,7 @@
           "system"
         ],
         "summary": "How TelltaleDNS is doing: healthy, degraded, or severe, and why.",
-        "description": "`severe`: DNS is failing for some devices (every upstream of a group down, no node serving,\nSERVFAIL for 25% or more of the last 5 minutes' queries). `degraded`: DNS answers, but\nsomething needs a look (one upstream down, a cluster node unreachable or behind, a list\nfailing to download, devices rate-limited in the last 5 minutes, SERVFAIL for 5% or more, a\ndata disk over 90% full). Each reason names its node and where to look in the web UI. In a\ncluster every node is asked; one that doesn't answer is listed in `missingNodes`. Each\ncondition is judged over its own window (the circuit breaker, the last 5 minutes, the\ncluster heartbeat), so a brief blip doesn't change the level. Device anomalies don't count.\nAn agent reads a failing list's reason without the text of a line it quotes (AGT-009).",
+        "description": "`severe`: DNS is failing for some devices (every upstream of a group down, no node serving,\nSERVFAIL for 25% or more of the last 5 minutes' queries). `degraded`: DNS answers, but\nsomething needs a look (one upstream down, a cluster node unreachable or behind, a list\nfailing to download or using a mirror's copy for a day, devices rate-limited in the last 5 minutes, SERVFAIL for 5% or more, a\ndata disk over 90% full). Each reason names its node and where to look in the web UI. In a\ncluster every node is asked; one that doesn't answer is listed in `missingNodes`. Each\ncondition is judged over its own window (the circuit breaker, the last 5 minutes, the\ncluster heartbeat), so a brief blip doesn't change the level. Device anomalies don't count.\nAn agent reads a failing list's reason without the text of a line it quotes (AGT-009).",
         "operationId": "system_health",
         "responses": {
           "200": {
@@ -17480,6 +17480,47 @@
           }
         }
       },
+      "CheckMirror": {
+        "type": "object",
+        "description": "REQ: FLT-020, API-002 — one of a draft list's mirrors, as the pre-save check found it. The\naddress is named by its place and host only.",
+        "required": [
+          "index",
+          "host",
+          "ok"
+        ],
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why not, without the address's path."
+          },
+          "host": {
+            "type": "string",
+            "description": "Its host (and port), never more of the address."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place in the draft's `mirrors`, from 0.",
+            "minimum": 0
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "It downloaded and has rules."
+          },
+          "rules": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The rules found.",
+            "minimum": 0
+          }
+        }
+      },
       "CheckResult": {
         "type": "object",
         "description": "REQ: API-002 (T9.12) — a pre-save check of a draft upstream or list.",
@@ -17506,6 +17547,13 @@
               "null"
             ],
             "description": "Why not (the server's or the parser's own message where there is one)."
+          },
+          "mirrors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckMirror"
+            },
+            "description": "REQ: FLT-020 — lists with `mirrors` of their own: what each one gave when tried, in their\norder. `ok` is about `url` alone. Not tried, and absent, for an agent."
           },
           "ok": {
             "type": "boolean",
@@ -21849,7 +21897,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Stable: `upstream_down`, `upstream_group_down`, `group_on_backup` (every regular member of\na group is benched and a backup answers: degraded), `no_default_upstream` (no upstream for\nthe queries no route matches: no group `default` and no route that applies to every query;\nsevere), `stored_settings_not_applied` (the merge of the config files with the settings saved\nfrom the web UI or API was refused, so the node runs without them: degraded; its `path`\nparameter is the key path of the first error),\n`not_serving`, `node_down`,\n`sync_lag`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,\n`slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,\n`rollout_stuck`, `kubernetes_stale`, `kubernetes_table_missing` (a resolver pod turned\nready without the cluster's workload table), `history_unavailable` (a node's history store fails:\ndegraded, never severe), `site_differs` (a node's groups follow the site it announced, not\nthe one `[cluster] site` says now), `site_empty` (`TELLTALE_CLUSTER_SITE` is empty, or unset\nwhere a site is required: the node uses its `[cluster] site`), `query_log_failing` (a node's\nquery log can't be written: degraded, never severe), `cluster_proxy_not_shared` (the\nprimary keeps its own `[outbound]` with `keep_cluster_proxy = false` and publishes none:\ndegraded), `filter_waiting_for_lists` (a node that took over as primary keeps the filter it\ntook over until it has a current copy of every list in it: degraded).",
+            "description": "Stable: `upstream_down`, `upstream_group_down`, `group_on_backup` (every regular member of\na group is benched and a backup answers: degraded), `no_default_upstream` (no upstream for\nthe queries no route matches: no group `default` and no route that applies to every query;\nsevere), `stored_settings_not_applied` (the merge of the config files with the settings saved\nfrom the web UI or API was refused, so the node runs without them: degraded; its `path`\nparameter is the key path of the first error),\n`not_serving`, `node_down`,\n`sync_lag`, `list_failing`, `list_stale`, `list_on_fallback` (a list has used a copy from\nanother address than its `url` for a day: degraded; `list`, `host`), `rate_limited`, `servfail_rate`, `disk_full`,\n`slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,\n`rollout_stuck`, `kubernetes_stale`, `kubernetes_table_missing` (a resolver pod turned\nready without the cluster's workload table), `history_unavailable` (a node's history store fails:\ndegraded, never severe), `site_differs` (a node's groups follow the site it announced, not\nthe one `[cluster] site` says now), `site_empty` (`TELLTALE_CLUSTER_SITE` is empty, or unset\nwhere a site is required: the node uses its `[cluster] site`), `query_log_failing` (a node's\nquery log can't be written: degraded, never severe), `cluster_proxy_not_shared` (the\nprimary keeps its own `[outbound]` with `keep_cluster_proxy = false` and publishes none:\ndegraded), `filter_waiting_for_lists` (a node that took over as primary keeps the filter it\ntook over until it has a current copy of every list in it: degraded).",
             "example": "upstream_down"
           },
           "level": {
@@ -25640,6 +25688,15 @@
           "host": {
             "type": "string",
             "description": "The host of that address, never more of it."
+          },
+          "mirrorIndex": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "For a fallback: the place of the serving address in the list's `mirrors`, from 0. Absent\nwhen it isn't one of them, and from a node on an earlier version.",
+            "minimum": 0
           },
           "role": {
             "type": "string",

@@ -11,13 +11,14 @@
 //! per list every 10 s, and two at once, per node. Nothing here is on the query path.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use telltale_api::ListNowWrite;
 use telltale_api::auth::Actor;
-use telltale_api::model::ListNowResult;
+use telltale_api::model::{ListNowResult, ListServedFrom};
 use telltale_api::problem::{Code, Problem};
 use telltale_cluster::net::Cluster;
 use telltale_config::Config;
@@ -174,18 +175,18 @@ pub(crate) fn render_metrics(w: &mut PromWriter) {
     }
 }
 
-/// How long a check or refresh may take on a node with `cfg`: one download's time limit
-/// (`[filter] fetch_timeout_secs`, shared by the cluster) for each address the list with the most
-/// of them has (REQ: FLT-020), and a margin. A refresh that waits for one of the same list already
-/// under way can take longer: it is answered after this, and goes on.
-pub(crate) fn deadline(cfg: &Config) -> Duration {
+/// How long a check or refresh of the list `name` may take on a node with `cfg`: one download's
+/// time limit (`[filter] fetch_timeout_secs`, shared by the cluster) for a check, which asks
+/// `url` only, one for each of the list's addresses for a refresh (REQ: FLT-020), and a margin. A
+/// refresh that waits for one of the same list already under way can take longer: it is answered
+/// after this, and goes on.
+pub(crate) fn deadline(cfg: &Config, name: &str, refresh: bool) -> Duration {
     let table = telltale_filter::fetch::MirrorTable::built_in();
     let others = cfg
         .list
         .iter()
-        .map(|l| table.of_list(cfg, l).fallbacks.len())
-        .max()
-        .unwrap_or(0);
+        .find(|l| refresh && l.name.as_str() == name)
+        .map_or(0, |l| table.of_list(cfg, l).fallbacks.len());
     let addresses = 1 + u64::try_from(others).unwrap_or(u64::MAX);
     Duration::from_secs(u64::from(cfg.filter.fetch_timeout_secs).saturating_mul(addresses))
         .saturating_add(MARGIN)
@@ -253,7 +254,8 @@ pub(crate) async fn run(src: Arc<Sources>, w: ListNowWrite) -> Result<ListNowRes
         count(op, &r.outcome);
         r
     });
-    let mut r = match tokio::time::timeout(deadline(&cfg), task).await {
+    let limit = deadline(&cfg, &w.name, w.refresh);
+    let mut r = match tokio::time::timeout(limit, task).await {
         Ok(Ok(r)) => r,
         Ok(Err(e)) => return Err(Problem::internal(format!("the list worker failed: {e}"))),
         Err(_) => {
@@ -264,7 +266,7 @@ pub(crate) async fn run(src: Arc<Sources>, w: ListNowWrite) -> Result<ListNowRes
             return Err(Problem::unavailable(format!(
                 "`{}` is still downloading after {} s: {what}",
                 w.name,
-                deadline(&cfg).as_secs()
+                limit.as_secs()
             ))
             .hint("It goes on: the Lists page shows the list's state when it ends.")
             .retry_after(30));
@@ -324,8 +326,41 @@ fn samples(stats: &ParseStats) -> Vec<String> {
         .collect()
 }
 
-/// Check now: the source once, judged and parsed; nothing stored.
+/// Check now: [`check_source`], and for a list with other addresses where the copy in use came
+/// from (REQ: FLT-020).
 async fn check(
+    shared: &ListsShared,
+    spec: &ListSpec,
+    opts: ListOptions,
+    r: ListNowResult,
+) -> ListNowResult {
+    let mut r = check_source(shared, spec, opts, r).await;
+    r.served_from = shared
+        .fetcher
+        .status()
+        .into_iter()
+        .find(|(n, _)| *n == spec.name)
+        .and_then(|(_, m)| crate::lists::served_from(spec, &m))
+        // Why `url` didn't give it then isn't this check's business, and an earlier replica
+        // would hand it to an agent.
+        .map(|from| ListServedFrom {
+            address_error: None,
+            ..from
+        });
+    if r.outcome == "failed"
+        && let Some(from) = r.served_from.as_ref().filter(|f| f.fallback)
+    {
+        let _ = write!(
+            r.detail,
+            "; the stored copy came from {}, not from the list's own address",
+            from.host
+        );
+    }
+    r
+}
+
+/// The source once, judged and parsed; nothing stored.
+async fn check_source(
     shared: &ListsShared,
     spec: &ListSpec,
     opts: ListOptions,

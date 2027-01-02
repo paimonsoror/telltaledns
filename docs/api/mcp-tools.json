@@ -2612,7 +2612,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Changes nothing (audited). Checks a filter list before you add it: this node downloads the URL (with the configured size limit and timeout), or takes inline rules, and parses it as the compiler would. Returns ok, how many rules it found, up to 10 lines it couldn't use and why, and the time. Use it before plan_add_list. Needs the config:write:lists scope.",
+    "description": "Changes nothing (audited). Checks a filter list before you add it: this node downloads the URL (with the configured size limit and timeout), or takes inline rules, and parses it as the compiler would. Returns ok, how many rules it found, up to 10 lines it couldn't use and why, and the time. A list's own `mirrors` are checked for form and not downloaded. Use it before plan_add_list. Needs the config:write:lists scope.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -2640,7 +2640,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Changes nothing (audited). Checks a saved filter list now: the node that downloads lists (in a cluster, the primary) downloads its saved source once, with the configured size limit and timeout (or reads its file or rules), and says what a refresh would do with it: outcome updated (new content), unchanged, held (it shrank too much and waits for a second look) or failed (why it was refused or didn't arrive). Returns ok, the rules, how many lines it couldn't use and why (never their text), the size, the time, and the node that ran it. The list's stored copy and state stay as they were. At most one check of a list every 10 seconds (429 with Retry-After). Use it on a list list_effectiveness shows failing; refreshing a list is an operator's action in the UI. Needs the config:write:lists scope.",
+    "description": "Changes nothing (audited). Checks a saved filter list now: the node that downloads lists (in a cluster, the primary) downloads its saved source once, with the configured size limit and timeout (or reads its file or rules), and says what a refresh would do with it: outcome updated (new content), unchanged, held (it shrank too much and waits for a second look) or failed (why it was refused or didn't arrive). Returns ok, the rules, how many lines it couldn't use and why (never their text), the size, the time, and the node that ran it. The list's stored copy and state stay as they were. For a list with mirrors, `servedFrom` says which host the stored copy came from, and `fallback` when that isn't the list's own address (the check asks `url` only). At most one check of a list every 10 seconds (429 with Retry-After). Use it on a list list_effectiveness shows failing; refreshing a list is an operator's action in the UI. Needs the config:write:lists scope.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

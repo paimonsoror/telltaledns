@@ -1086,7 +1086,18 @@ fn checks(i: &Inputs, parts: &[&LabelledPart], reasons: &[HealthReason]) -> Vec<
         .iter()
         .filter_map(|p| p.part.checks.filter_snapshot)
         .collect();
-    let mut lists = if failing + stale == 0 {
+    // REQ: FLT-020 — lists long on another address's copy do update, but not from their own.
+    let fallback = reasons
+        .iter()
+        .filter(|r| r.code == "list_on_fallback")
+        .count();
+    let mut lists = if failing + stale == 0 && fallback > 0 {
+        Coded::new(
+            "lists_on_fallback",
+            format!("{fallback} list(s) have used another address than their own for over a day"),
+        )
+        .with("count", fallback as u64)
+    } else if failing + stale == 0 {
         Coded::new("lists_current", "every list updates")
     } else {
         Coded::new(
@@ -1104,7 +1115,12 @@ fn checks(i: &Inputs, parts: &[&LabelledPart], reasons: &[HealthReason]) -> Vec<
     }
     out.push(OverviewCheck {
         key: "blocklists".into(),
-        level: level_of(&["list_failing", "list_stale", "filter_waiting_for_lists"]),
+        level: level_of(&[
+            "list_failing",
+            "list_stale",
+            "list_on_fallback",
+            "filter_waiting_for_lists",
+        ]),
         value: lists,
         href: "#/lists".into(),
     });

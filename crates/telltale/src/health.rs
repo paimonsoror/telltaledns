@@ -4,8 +4,8 @@
 //! - **severe:** DNS fails for some devices: every upstream of a group down, no node serving, or
 //!   SERVFAIL for [`SERVFAIL_SEVERE`]% of the last 5 minutes' queries.
 //! - **degraded:** DNS answers, but something needs a look: one upstream down, a node
-//!   unreachable, not serving, or behind on configuration, a list failing to download, devices
-//!   rate-limited, SERVFAIL for [`SERVFAIL_DEGRADED`]%, a data disk over [`DISK_FULL`]% full.
+//!   unreachable, not serving, or behind on configuration, a list failing to download or on a
+//!   mirror's copy for a day, devices rate-limited, SERVFAIL for [`SERVFAIL_DEGRADED`]%, a data disk over [`DISK_FULL`]% full.
 //!
 //! Each condition is judged over a window it already has (the circuit breaker, the last 5
 //! minutes, the cluster heartbeat), so a single blip doesn't flip the level. Device anomalies
@@ -28,6 +28,8 @@ pub(crate) const MIN_QUERIES: u64 = 50;
 pub(crate) const DISK_FULL: f64 = 90.0;
 /// A replica behind the primary's configuration for this long degrades.
 const SYNC_LAG_SECONDS: u64 = 60;
+/// A list on another address's copy than its `url`'s for this long degrades.
+const FALLBACK_SECONDS: u64 = 86_400;
 
 /// REQ: FLT-004 (ADR-180) — "list X fails to update", for the health reasons and the
 /// `list_failing` alert: with the list's error, except for a list read from a local file, whose
@@ -99,6 +101,8 @@ pub(crate) struct Local<'a> {
     pub(crate) stored_refused: Option<&'a crate::managed::Refused>,
     /// REQ: OBS-015, OBS-003 (ADR-297) — its query log can't be written (`None`: it works).
     pub(crate) query_log: Option<telltale_store::qlog::Failing>,
+    /// Unix seconds now.
+    pub(crate) now_s: u64,
 }
 
 /// REQ: UPS-007, OBS-015 (ADR-273) — whether `router` has upstream groups and no upstream for the
@@ -371,6 +375,33 @@ pub(crate) fn local_reasons(l: &Local<'_>) -> Vec<HealthReason> {
                     "#/lists",
                 ),
                 [("list", list.name.as_str().into()), ("days", days.into())],
+            ));
+        }
+        // REQ: FLT-020 — a day on another address's copy: the list's own wants a look. It may
+        // only be behind, so the words don't say it failed; and they hold no error text, as a
+        // redirect's can carry a whole address.
+        if list.enabled
+            && list.error.is_none()
+            && let Some(from) = &list.served_from
+            && from.fallback
+            && from
+                .since_unix_seconds
+                .is_some_and(|s| l.now_s.saturating_sub(s) >= FALLBACK_SECONDS)
+        {
+            out.push(with(
+                reason(
+                    DEGRADED,
+                    "list_on_fallback",
+                    format!(
+                        "list {} has used a copy from {}, not from its own address, for over a day",
+                        list.name, from.host
+                    ),
+                    "#/lists",
+                ),
+                [
+                    ("list", list.name.as_str().into()),
+                    ("host", from.host.as_str().into()),
+                ],
             ));
         }
     }
@@ -844,7 +875,94 @@ mod tests {
             unrouted_without_upstream: false,
             stored_refused: None,
             query_log: None,
+            now_s: NOW,
         }
+    }
+
+    const NOW: u64 = 1_800_000_000;
+
+    /// A list on a mirror's copy since `since`.
+    fn on_fallback(name: &str, since: Option<u64>) -> ListInfo {
+        ListInfo {
+            name: name.into(),
+            kind: "block".into(),
+            enabled: true,
+            mode: "enforce".into(),
+            source: "https://lists.example/x.txt".into(),
+            local: false,
+            state: "ok".into(),
+            error: None,
+            bytes: 0,
+            lines: 0,
+            entries: 0,
+            unique: 0,
+            regex_skipped: 0,
+            hits: 0,
+            overlap: Vec::new(),
+            last_checked_unix_seconds: None,
+            last_changed_unix_seconds: None,
+            stale_days: None,
+            mirrors: vec!["https://mirror.example/secret-path/x.txt".into()],
+            mirrors_from: Some("configured".into()),
+            served_from: Some(telltale_api::model::ListServedFrom {
+                role: "mirror".into(),
+                host: "mirror.example".into(),
+                fallback: true,
+                since_unix_seconds: since,
+                address_error: Some("refusing redirect to https://a.example/secret-path".into()),
+                mirror_index: Some(0),
+            }),
+            published_unix_seconds: None,
+        }
+    }
+
+    // REQ: FLT-020, OBS-015 — a list that has used another address's copy for a day degrades, named
+    // with the host only; not before, nor when it is off, failing (said already), on its own
+    // address, or from a node that doesn't say since when.
+    #[test]
+    fn flt_020_a_list_on_a_mirror_for_a_day_degrades() {
+        let day = 86_400;
+        let mut off = on_fallback("off", Some(NOW - 2 * day));
+        off.enabled = false;
+        let mut failing = on_fallback("failing", Some(NOW - 2 * day));
+        failing.error = Some("HTTP 404".into());
+        let mut own = on_fallback("own", Some(NOW - 2 * day));
+        own.served_from.as_mut().unwrap().fallback = false;
+        let mut none = on_fallback("none", Some(NOW - 2 * day));
+        none.served_from = None;
+        let lists = [
+            on_fallback("ads", Some(NOW - day)),
+            on_fallback("early", Some(NOW - day + 1)),
+            on_fallback("older-node", None),
+            on_fallback("clock", Some(NOW + day)),
+            off,
+            failing,
+            own,
+            none,
+        ];
+        let mut l = local(&[], &[]);
+        l.lists = Some(&lists);
+        let found: Vec<_> = local_reasons(&l)
+            .into_iter()
+            .filter(|r| r.code == "list_on_fallback")
+            .collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        let r = &found[0];
+        assert_eq!(
+            (r.level.as_str(), r.link.as_deref()),
+            ("degraded", Some("#/lists"))
+        );
+        assert_eq!(
+            r.summary,
+            "list ads has used a copy from mirror.example, not from its own address, for over a day"
+        );
+        assert_eq!(
+            r.params,
+            BTreeMap::from([
+                ("host".to_owned(), "mirror.example".into()),
+                ("list".to_owned(), "ads".into()),
+            ])
+        );
     }
 
     // REQ: OBS-015, OBS-003 (ADR-297) — a node whose query log can't be written says so in its own
@@ -1037,6 +1155,7 @@ mod tests {
         let lists = [
             list("ads", Some("HTTP 404"), None),
             list("old", None, Some(30)),
+            on_fallback("mirrored", Some(0)),
         ];
         let probes = [
             probe("udp://127.0.0.1:53", true, 3, None),
@@ -1158,6 +1277,13 @@ mod tests {
                 vec![("pct", 30.0.into()), ("total", 100_u64.into())],
             ),
             ("list_failing", vec![("list", "ads".into())]),
+            (
+                "list_on_fallback",
+                vec![
+                    ("host", "mirror.example".into()),
+                    ("list", "mirrored".into()),
+                ],
+            ),
             (
                 "list_stale",
                 vec![("days", 30_u64.into()), ("list", "old".into())],
@@ -1311,7 +1437,7 @@ mod tests {
         let mut codes: Vec<&str> = all.iter().map(|r| r.code.as_str()).collect();
         codes.sort_unstable();
         codes.dedup();
-        assert_eq!(codes.len(), 27, "every code of OBS-015: {codes:?}");
+        assert_eq!(codes.len(), 28, "every code of OBS-015: {codes:?}");
         for code in codes {
             let row = docs
                 .lines()

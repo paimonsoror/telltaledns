@@ -33,12 +33,15 @@ pub(crate) fn routes(backend: Shared, auth: Arc<Auth>) -> Router {
 /// timeout and refusal of link-local addresses, one attempt, without validators), or reads its
 /// file or rules, then makes a refresh's checks and parses it as the compiler would. Answers with
 /// `ok`, what a refresh would do now (`outcome`), the rules, the lines it couldn't use (up to 10,
-/// with why), the size and the time, and the node that ran it. Nothing is stored and the list's
+/// with why), the size and the time, and the node that ran it. For a list with mirrors,
+/// `servedFrom` says where the copy in use came from (the check itself asks `url` only), and a
+/// failed check of a list on another address's copy says so in `detail`. Nothing is stored and the list's
 /// state is unchanged. Runs where lists are downloaded: in a cluster, the primary (a replica asks
 /// it). A list that is off is checked too, and the answer says so (`enabled`). At most one check
 /// of a list every 10 seconds, and two checks or refreshes at once, per node (429 with
 /// `Retry-After`). Needs the operator role (agents: `config:write:lists`; an agent gets how many
-/// lines couldn't be used and why, never text of the lines, nor why a download failed); audited
+/// lines couldn't be used and why, never text of the lines, nor why a download failed, now or
+/// when the copy in use was taken); audited
 /// as `list.check`. For a list read from a local file, only an administrator sees its lines and
 /// what went wrong reading it (ADR-180): anyone else is told only whether it worked.
 #[utoipa::path(post, path = "/api/v1/lists/{name}/check", tag = "config",
@@ -81,7 +84,8 @@ pub(crate) async fn check_now(
 /// a cluster, the primary (a replica asks it). A list that is off is refreshed too (its copy is
 /// kept for when it's switched on). At most one refresh of a list every 10 seconds, and two
 /// checks or refreshes at once, per node (429 with `Retry-After`). If a refresh of the list was
-/// already under way, the answer waits for it, at most a download's time limit and a minute: then
+/// already under way, the answer waits for it, at most a download's time limit for each of the
+/// list's addresses and a minute: then
 /// 503 with `Retry-After: 30` (it goes on). Needs the operator role; agent tokens are refused (it
 /// is an operator's button). Audited as `list.refresh`. For a list read from a local file, only an
 /// administrator sees what went wrong reading it (ADR-180).
@@ -138,6 +142,11 @@ async fn now(
         // REQ: AGT-009 — the lines are the list's content: an agent gets how many and why, and
         // never text of them.
         r.warnings = crate::config_api::unusable_summary(&r.warnings, "an operator");
+        // REQ: FLT-020, AGT-009 — why `url` didn't give the copy in use says as much: the host
+        // stays.
+        if let Some(from) = &mut r.served_from {
+            from.address_error = None;
+        }
         // REQ: AGT-009 — why a download failed (refused, timed out, reset) tells open from closed
         // ports: an agent learns only that it didn't arrive, as with the pre-save check of a
         // list; why a body that did arrive was refused comes without text of its lines. The

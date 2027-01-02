@@ -122,6 +122,48 @@ fn usable_authority(authority: &str) -> bool {
         && after.is_none_or(port)
 }
 
+/// The most mirrors a list may have.
+const MAX_LIST_MIRRORS: usize = 4;
+
+/// REQ: FLT-020 — why `list`'s own `mirrors` can't be taken, each with the mirror's place (`None`:
+/// the whole key): what the loader refuses, and the pre-save check of a draft list. The words
+/// name no address.
+#[must_use]
+pub fn mirror_errors(list: &FilterList) -> Vec<(Option<usize>, String)> {
+    let Some(mirrors) = list.mirrors.as_deref() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if list.url.is_none() {
+        out.push((None, "set `mirrors` only on a list with a `url`".to_owned()));
+    }
+    if mirrors.len() > MAX_LIST_MIRRORS {
+        out.push((None, format!("at most {MAX_LIST_MIRRORS} mirrors")));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (i, m) in mirrors.iter().enumerate() {
+        let m = m.as_str();
+        let mut no = |why: &str| out.push((Some(i), why.to_owned()));
+        let host_and_path = m.strip_prefix("https://").unwrap_or_default();
+        let authority = host_and_path
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        if authority.is_empty() || m.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            no("must be an `https://` address");
+        } else if authority.contains('@') || m.contains(['?', '#']) {
+            no("a mirror's address can't hold a user name, a password, a query or a fragment");
+        }
+        if list.url.as_deref() == Some(m) {
+            no("is the list's `url`");
+        }
+        if !seen.insert(m) {
+            no("is listed twice");
+        }
+    }
+    out
+}
+
 /// REQ: FLT-020, API-002 — what is wrong with a list's `mirrors` besides what the loader refuses:
 /// an address that names no host to connect to, or the same address as `url` or an earlier mirror
 /// in another spelling. `(its place, why)`, without its text. A configuration that holds one still

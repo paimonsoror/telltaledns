@@ -3383,8 +3383,9 @@ impl Backend for Federated {
     fn check_list(
         &self,
         body: serde_json::Value,
+        try_mirrors: bool,
     ) -> telltale_api::BoxFuture<Result<telltale_api::model::CheckResult, Problem>> {
-        self.local.check_list(body)
+        self.local.check_list(body, try_mirrors)
     }
     // REQ: FLT-004, API-002 (ADR-206) — lists are downloaded on the primary (a synced replica
     // takes its compiled lists and downloads none: `server.rs`, `replication::follows_primary`),
@@ -3408,7 +3409,7 @@ impl Backend for Federated {
             (p, label)
         });
         // The primary's own limit, and the time the answer takes to come back.
-        let deadline = self.local.list_now_deadline() + Duration::from_secs(15);
+        let deadline = self.local.list_now_deadline(&w.name, w.refresh) + Duration::from_secs(15);
         Box::pin(crate::list_now::send(
             Arc::clone(&self.cluster),
             primary,
@@ -3416,8 +3417,8 @@ impl Backend for Federated {
             deadline,
         ))
     }
-    fn list_now_deadline(&self) -> Duration {
-        self.local.list_now_deadline()
+    fn list_now_deadline(&self, name: &str, refresh: bool) -> Duration {
+        self.local.list_now_deadline(name, refresh)
     }
     // REQ: OBS-024 — the local backend asks the other nodes itself (`sim.run`).
     fn simulate(
@@ -4067,6 +4068,7 @@ mod list_state_tests {
             fallback: true,
             since_unix_seconds: Some(5),
             address_error: Some("HTTP 404".into()),
+            mirror_index: Some(1),
         });
         let others = vec![
             a,

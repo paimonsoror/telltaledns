@@ -3026,9 +3026,7 @@ fn lists(cfg: &Config, r: &mut Report<'_>) {
                 ),
             }
         }
-        if let Some(mirrors) = &l.mirrors {
-            list_mirrors(l, mirrors, &p, r);
-        }
+        list_mirrors(l, &p, r);
         if let Some(path) = &l.path
             && path.is_empty()
         {
@@ -3084,53 +3082,15 @@ fn lists(cfg: &Config, r: &mut Report<'_>) {
     }
 }
 
-/// Most `mirrors` a list takes.
-const MAX_LIST_MIRRORS: usize = 4;
-
 /// REQ: FLT-020 (ADR-337) — a list's `mirrors`: only beside a `url`, few, `https`, each once, and
 /// without a user name, password or query (a mirror's address is shown as it is written). Messages
 /// name the entry by its place, never by its text. What [`crate::mirrors::mirror_problems`] finds
 /// is a warning only: an earlier version took it, and a node that holds one still starts.
-fn list_mirrors(
-    l: &crate::schema::FilterList,
-    mirrors: &[crate::SafeString],
-    p: &str,
-    r: &mut Report<'_>,
-) {
-    if l.url.is_none() {
-        r.err(
-            format!("{p}.mirrors"),
-            "set `mirrors` only on a list with a `url`",
-        );
-    }
-    if mirrors.len() > MAX_LIST_MIRRORS {
-        r.err(
-            format!("{p}.mirrors"),
-            format!("at most {MAX_LIST_MIRRORS} mirrors"),
-        );
-    }
-    let mut seen = HashSet::new();
-    for (i, m) in mirrors.iter().enumerate() {
-        let at = format!("{p}.mirrors[{i}]");
-        let m = m.as_str();
-        let host_and_path = m.strip_prefix("https://").unwrap_or_default();
-        let authority = host_and_path
-            .split(['/', '?', '#'])
-            .next()
-            .unwrap_or_default();
-        if authority.is_empty() || m.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            r.err(&at, "must be an `https://` address");
-        } else if authority.contains('@') || m.contains(['?', '#']) {
-            r.err(
-                &at,
-                "a mirror's address can't hold a user name, a password, a query or a fragment",
-            );
-        }
-        if l.url.as_deref() == Some(m) {
-            r.err(&at, "is the list's `url`");
-        }
-        if !seen.insert(m) {
-            r.err(&at, "is listed twice");
+fn list_mirrors(l: &crate::schema::FilterList, p: &str, r: &mut Report<'_>) {
+    for (at, why) in crate::mirrors::mirror_errors(l) {
+        match at {
+            Some(i) => r.err(format!("{p}.mirrors[{i}]"), why),
+            None => r.err(format!("{p}.mirrors"), why),
         }
     }
     for (i, why) in crate::mirrors::mirror_problems(l) {

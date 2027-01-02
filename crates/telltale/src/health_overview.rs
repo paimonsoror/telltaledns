@@ -452,6 +452,7 @@ mod tests {
                     unrouted_without_upstream: false,
                     stored_refused: None,
                     query_log: None,
+                    now_s: 0,
                 });
                 reasons.extend(found.iter().cloned().map(|mut r| {
                     r.node = Some((*id).to_owned());

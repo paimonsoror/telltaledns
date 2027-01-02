@@ -987,6 +987,25 @@ differing = true
                 "`busy` was checked or refreshed 3 s ago",
             )
             .retry_after(7)),
+            // REQ: FLT-020 — a check's answer that says where the copy in use came from, with why
+            // its own address didn't give it (as a newer or another primary could send it).
+            "onmirror" => Ok(crate::model::ListNowResult {
+                list: w.name.clone(),
+                node: "test".into(),
+                op: "check".into(),
+                outcome: "failed".into(),
+                detail: "not downloaded".into(),
+                served_from: Some(crate::model::ListServedFrom {
+                    role: "mirror".into(),
+                    host: "mirror.example".into(),
+                    fallback: true,
+                    since_unix_seconds: Some(5),
+                    address_error: Some("connect 192.0.2.7:443: refused".into()),
+                    mirror_index: Some(0),
+                }),
+                enabled: true,
+                ..crate::model::ListNowResult::default()
+            }),
             _ => Ok(crate::model::ListNowResult {
                 list: w.name.clone(),
                 node: "test".into(),
@@ -1004,6 +1023,7 @@ differing = true
     fn check_list(
         &self,
         _: serde_json::Value,
+        _try_mirrors: bool,
     ) -> BoxFuture<Result<crate::model::CheckResult, Problem>> {
         // What a page that isn't a list looks like to the parser.
         Box::pin(async {
@@ -11179,4 +11199,57 @@ async fn api_018_import_csv_keeps_the_gates_and_is_audited() {
         .unwrap();
     let d: serde_json::Value = serde_json::from_str(&rows[0].detail).unwrap();
     assert_eq!(d["input"], "csv", "{d}");
+}
+
+// REQ: FLT-020, AGT-009 — an agent's Check now says which host the copy in use came from, never why
+// the list's own address didn't give it; an operator reads both.
+#[tokio::test]
+async fn flt_020_an_agents_check_now_says_the_host_and_not_why() {
+    let (app, _) = app();
+    let operator = user_token(&app, "olga", auth::Role::Operator);
+    let agent = {
+        let u = app
+            .auth
+            .create_user(
+                "aria",
+                "a long enough password",
+                auth::Role::Operator,
+                false,
+                NOW,
+            )
+            .unwrap();
+        let (id, secret) = (auth::crypto::random_id(), auth::crypto::random_secret());
+        app.auth
+            .state()
+            .create_token(
+                &id,
+                u.id,
+                "agent",
+                &auth::crypto::secret_hash(&secret),
+                "write",
+                None,
+                NOW,
+            )
+            .unwrap();
+        app.auth
+            .state()
+            .set_token_agent(&id, "config:write:lists", None, None)
+            .unwrap();
+        format!("tt_{id}_{secret}")
+    };
+    let check = |bearer: &str| {
+        Request::post("/api/v1/lists/onmirror/check")
+            .header("authorization", format!("Bearer {bearer}"))
+            .header("x-telltale-reason", "the list shows a mirror")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (s, _, v) = send(&app, check(&operator)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v.to_string().contains("192.0.2.7"), "{v}");
+    let (s, _, v) = send(&app, check(&agent)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["servedFrom"]["host"], "mirror.example", "{v}");
+    assert!(v["servedFrom"].get("addressError").is_none(), "{v}");
+    assert!(!v.to_string().contains("192.0.2.7"), "{v}");
 }
