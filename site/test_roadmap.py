@@ -5,6 +5,7 @@ cases where git has no tags to give.
 
 Usage: python3 site/build.py --selftest   (or: python3 site/test_roadmap.py)
 """
+import datetime
 import html.parser
 import os
 import re
@@ -155,6 +156,47 @@ class Rendering(unittest.TestCase):
         self.assertNotIn('rm-card" id="v0-3-0"', self.page)
         self.assertNotIn('href="#v0-3-0"', self.page)
 
+    def test_doc_006_a_draft_shows_only_its_version(self):
+        marker = "ZZDRAFTMARKER"
+        draft = (
+            "{m} lead #987654.\n\nRead **Upgrading {m}** below.\n\n## Highlights\n- **{m} DNSSEC cluster**: x "
+            "(#987655).\n\n## Security\n- {m}\n\n## Fixes\n- **{m}**.\n\n## Upgrading {m}\n- {m}\n\n"
+            "## Known issues\n- {m}\n\n## For developers\n- New ADRs: ADR-005 {m}.\n\n## Thanks\n- {m}, #987656\n"
+        ).format(m=marker)
+        template = build.read(os.path.join(build.SITE, "roadmap.html"))
+        pages = []
+        for text in (draft, ""):
+            root = tree(self, dict(self.NOTES, **{"0.3.0": text}))
+            with mock.patch.object(build, "release_tags", return_value=(self.TAGS, True)):
+                pages.append(build.add_meta("roadmap.html", build.render_roadmap(template, ADRS, root)))
+        page = pages[0]
+        for leak in (marker, "98765", "v0.3.0.md"):
+            self.assertNotIn(leak.lower(), page.lower())
+        # Whatever the draft says, the page is the same: no count, filter, dot or tag comes from it.
+        self.assertEqual(page, pages[1])
+        card = re.search(r'<article class="card rm-dev".*?</article>', page, re.S).group(0)
+        self.assertEqual(" ".join(re.sub(r"<[^>]+>", " ", card).split()), "In development: v0.3.0 not released yet")
+        self.assertNotIn("<a ", card)
+        # The search index and the sitemap are made from the built page.
+        out = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, out, True)
+        os.makedirs(os.path.join(out, "assets"))
+        with open(os.path.join(out, "roadmap.html"), "w", encoding="utf-8") as f:
+            f.write(page)
+        build.build_search_index(out, ["roadmap.html"])
+        build.write_sitemap(out, ["roadmap.html"])
+        for name in ("assets/search-index.json", "sitemap.xml"):
+            self.assertNotIn(marker.lower(), build.read(os.path.join(out, name)).lower())
+
+    def test_doc_006_other_open_tasks_are_counted(self):
+        self.assertNotIn("more task", self.page)  # the one open task is the gate's, and it is listed
+        root = tree(self, self.NOTES)
+        with open(os.path.join(root, "spec", "10-roadmap-and-tasks.md"), "a", encoding="utf-8") as f:
+            f.write("## M13 \u2014 Ops\n- [ ] **T13.1 A.** x\n- [ ] **T13.2 B.** x\n")
+        page = render(root, self.TAGS)
+        self.assertIn("2 more tasks are open in other milestones", page)
+        self.assertIn('<a href="{}spec/10-roadmap-and-tasks.md">the roadmap file</a>'.format(build.GH), page)
+
     def test_doc_006_the_upgrade_line_links_to_its_section(self):
         self.assertIn("v0.2.0.md#upgrading-from-01", self.page)
         self.assertIn("1 of the 2 releases", self.page)
@@ -178,6 +220,49 @@ class Rendering(unittest.TestCase):
         self.assertNotIn("<time", page)
         self.assertNotIn("<svg", page)
         self.assertNotIn("latest", page)
+
+
+class ManyReleases(unittest.TestCase):
+    """A few years of releases, each about the size of the notes files so far."""
+    COUNT = 150
+
+    def setUp(self):
+        item = "- **Blocking lists**: " + "a sentence of the usual length about what changed. " * 5 + "(#{}).\n"
+        notes = {}
+        for n in range(1, self.COUNT + 1):
+            notes["0.{}.0".format(n)] = (
+                "Release {n}: " + "the summary line of it, as long as they are. " * 5 + "\n\n## Highlights\n{h}"
+                "\n## Fixes\n{f}\n## For developers\n- New ADRs: ADR-002 to ADR-030.\n"
+            ).format(n=n, h="".join(item.format(1000 + n) for _ in range(20)), f="".join(item.format(2000 + n) for _ in range(15)))
+        start = datetime.date(2027, 1, 1)
+        tags = {(0, n, 0): (start + datetime.timedelta(days=4 * n)).isoformat() for n in range(1, self.COUNT + 1)}
+        template = build.read(os.path.join(build.SITE, "roadmap.html"))
+        for name in ("header", "footer"):
+            template = template.replace("<!-- @{} -->".format(name),
+                                        build.read(os.path.join(build.SITE, "partials", name + ".html")))
+        root = tree(self, notes, "0.{}.0".format(self.COUNT + 1))
+        with mock.patch.object(build, "release_tags", return_value=(tags, True)):
+            self.page = build.add_meta("roadmap.html", build.render_roadmap(template, ADRS, root))
+
+    def test_doc_005_many_releases_stay_under_the_page_limit(self):
+        self.assertLess(len(self.page.encode("utf-8")), build.PAGE_BUDGET)
+        self.assertEqual(self.page.count("<details class=\"card rm-card\""), build.FULL_RELEASES)
+        self.assertEqual(self.page.count("<div class=\"card rm-card rm-old\""), self.COUNT - build.FULL_RELEASES)
+
+    def test_doc_006_links_to_older_releases_still_work(self):
+        newest_old = self.COUNT - build.FULL_RELEASES
+        self.assertIn('<details class="card rm-card" id="v0-{}-0"'.format(newest_old + 1), self.page)
+        for n in (1, newest_old):
+            self.assertIn('<div class="card rm-card rm-old" id="v0-{}-0"'.format(n), self.page)
+            self.assertIn('<span id="v0.{}.0" class="rm-ver">'.format(n), self.page)
+            self.assertIn('<a href="#v0-{}-0" class="rm-dot">'.format(n), self.page)
+            self.assertIn('href="{}deploy/release/notes/v0.{}.0.md">Full notes for v0.{}.0</a>'.format(build.GH, n, n), self.page)
+        self.assertIn('data-issues="#1001 #2001"', self.page)
+
+    def test_doc_006_an_older_release_without_notes_links_to_its_tag(self):
+        card = build.release_card((0, 8, 1), "2026-11-24", None, set(), False, True)
+        check_html(self, card)
+        self.assertIn('href="{}/releases/tag/v0.8.1">On GitHub: v0.8.1</a>'.format(build.REPO), card)
 
 
 class RealNotes(unittest.TestCase):
@@ -209,7 +294,7 @@ class RealNotes(unittest.TestCase):
             with mock.patch.object(build, "release_tags", return_value=tags):
                 out = build.render_roadmap(page, adrs)
             self.assertNotIn("<!-- @roadmap", out)
-            self.assertLess(len(out.encode("utf-8")), 400 * 1024)
+            self.assertLess(len(out.encode("utf-8")), build.PAGE_BUDGET)
 
 
 if __name__ == "__main__":

@@ -1,11 +1,11 @@
-// REQ: DOC-006 — the releases page. Without JavaScript every release is a <details> that opens on
-// its own and the dots and links work as anchors; with it: search, area filters, order, expand
-// all, and #v0.15.0 (or #v0-15-0) opens that release and scrolls to it.
+// REQ: DOC-006 — the releases page. Without JavaScript the newer releases are <details> that open
+// on their own, older ones are summaries, and the dots and links work as anchors; with it:
+// search, area filters, order, expand all, and #v0.15.0 (or #v0-15-0) opens that release and scrolls to it.
 (function () {
   var list = document.getElementById("rm-list");
   var tools = document.querySelector(".rm-tools");
   if (!list || !tools) return;
-  var items = Array.prototype.slice.call(list.querySelectorAll("details.rm-card"));
+  var items = Array.prototype.slice.call(list.querySelectorAll(".rm-card"));
   var q = document.getElementById("rm-q");
   var sort = document.getElementById("rm-sort");
   var buttons = Array.prototype.slice.call(document.querySelectorAll("#rm-areas button"));
@@ -13,7 +13,7 @@
   var count = document.getElementById("rm-count");
   var empty = document.getElementById("rm-empty");
   var area = "";
-  var text = items.map(function (d) { return (d.textContent + " " + d.getAttribute("data-adrs")).toLowerCase(); });
+  var text = items.map(function (d) { return (d.textContent + " " + d.getAttribute("data-adrs") + " " + (d.getAttribute("data-issues") || "")).toLowerCase(); });
 
   function has(d, a) { return (" " + d.getAttribute("data-areas") + " ").indexOf(" " + a + " ") >= 0; }
   function apply() {
@@ -29,7 +29,10 @@
     label();
   }
   function label() {
-    var closed = items.some(function (d) { return !d.hidden && !d.open; });
+    // Older releases are summaries with nothing to open.
+    var shown = items.filter(function (d) { return d.tagName === "DETAILS" && !d.hidden; });
+    var closed = !shown.length || shown.some(function (d) { return !d.open; });
+    expand.disabled = !shown.length;
     expand.textContent = closed ? "Expand all" : "Collapse all";
   }
   function pick(value) {

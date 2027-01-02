@@ -51,6 +51,7 @@ PAGES = ["index.html", "start.html", "faq.html", "kubernetes.html","install.html
          "developers.html", "dev-gates.html", "dev-budgets.html", "dev-api.html", "dev-cluster.html", "dev-icons.html",
          "dev-ui-tests.html", "dev-svelte.html", "dev-languages.html"]
 STATUS_ORDER = {"supported": 0, "partial": 1, "planned": 2}
+PAGE_BUDGET = 500 * 1024  # bytes a built page may be (DOC-005)
 
 
 def read(path):
@@ -754,6 +755,7 @@ def render_decisions(page, reqs):
 # escaped like any other text; only issue numbers, decision records and https links become links.
 NOTES_DIR = os.path.join(ROOT, "deploy", "release", "notes")
 REPO = "https://github.com/paimonsoror/telltaledns"
+FULL_RELEASES = 20  # older ones are a summary and a link, so the page stays in its size budget (DOC-005)
 NOTES_NAME = re.compile(r"^v(\d+)\.(\d+)\.(\d+)\.md$")
 TAG_NAME = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
@@ -965,9 +967,10 @@ def _adr_chips(ranges, known):
     return chips, ids
 
 
-def release_card(v, date, notes, known, is_open):
+def release_card(v, date, notes, known, is_open, compact=False):
     """One shipped release as a <details>, so it opens without JavaScript. `notes` is None for a
-    release with a tag and no notes file."""
+    release with a tag and no notes file. `compact` gives the summary and a link to the full notes
+    instead, with the same ids, so links to the release still work."""
     def adr_link(x):
         return adr_href(x) if x in known else None
 
@@ -997,6 +1000,22 @@ def release_card(v, date, notes, known, is_open):
         if title in sections:
             body.append("<h3>{}</h3>{}".format(title, notes_html(sections[title], adr_link)))
     chips, adr_ids = _adr_chips(adr_ranges(sections.get("For developers", [])), known)
+    when = '<time datetime="{}">{}</time>'.format(date, long_date(date)) if date else ""
+    tags = "".join('<span class="chip area">{}</span>'.format(labels[a]) for a in areas)
+    head = '<span class="rm-head"><span id="v{ver}" class="rm-ver">v{ver}</span> {when}</span>'.format(ver=version, when=when)
+    attrs = 'id="{}" data-num="{}" data-areas="{}" data-adrs="{}"'.format(
+        ver_id(v), v[0] * 1000000 + v[1] * 1000 + v[2], " ".join(areas), " ".join(adr_ids))
+    if compact:
+        if notes is None:
+            url, text = "{}/releases/tag/v{}".format(REPO, version), "On GitHub: v"
+        else:
+            url, text = _notes_url(v), "Full notes for v"
+        return (
+            '<div class="card rm-card rm-old" {attrs} data-issues="{issues}">{head}'
+            '<span class="rm-lead">{lead}</span>'
+            '<span class="rm-meta">{tags}<a class="small" href="{url}">{text}{ver}</a></span></div>'
+        ).format(attrs=attrs, issues=" ".join("#{}".format(n) for n in sorted(issues)), head=head, lead=lead,
+                 tags=tags, url=url, text=text, ver=version)
     if chips:
         body.append('<p class="chips"><span class="muted small">Decisions recorded</span> {}</p>'.format(" ".join(chips)))
     links = ['<a href="{}/releases/tag/v{}">v{} on GitHub</a>'.format(REPO, version, version)]
@@ -1006,35 +1025,23 @@ def release_card(v, date, notes, known, is_open):
         links.append('<a href="{}#known-issues">Known issues</a>'.format(_notes_url(v)))
     links.append('<a href="#v{}">Link to this release</a>'.format(version))
     body.append('<p class="small rm-links">{}</p>'.format(" · ".join(links)))
-    when = '<time datetime="{}">{}</time>'.format(date, long_date(date)) if date else ""
-    tags = "".join('<span class="chip area">{}</span>'.format(labels[a]) for a in areas)
     return (
-        '<details class="card rm-card" id="{rid}" data-num="{num}" data-areas="{areas}" data-adrs="{adrs}"{open}>'
-        '<summary><span class="rm-head"><span id="v{ver}" class="rm-ver">v{ver}</span> {when}</span>'
+        '<details class="card rm-card" {attrs}{open}>'
+        '<summary>{head}'
         '<span class="rm-lead">{lead}</span>'
         '<span class="rm-meta">{tags}<span class="muted small">{counts}</span></span></summary>'
         '<div class="rm-body">{body}</div></details>'
-    ).format(rid=ver_id(v), num=v[0] * 1000000 + v[1] * 1000 + v[2], areas=" ".join(areas), adrs=" ".join(adr_ids),
-             open=" open" if is_open else "", ver=version, when=when, lead=lead, tags=tags,
+    ).format(attrs=attrs, open=" open" if is_open else "", head=head, lead=lead, tags=tags,
              counts=" · ".join(counts), body="".join(body))
 
 
-def draft_card(v, notes, known):
-    """Notes on `main` that have no release yet."""
-    def adr_link(x):
-        return adr_href(x) if x in known else None
-
-    version = ver_str(v)
-    parsed = parse_notes(notes)
-    body = "".join("<h4>{}</h4>{}".format(t, notes_html(parsed["sections"][t], adr_link))
-                   for t in ("Highlights", "Fixes") if t in parsed["sections"])
-    lead = link_issues(md_inline(parsed["lead"][0], adr_link)) if parsed["lead"] else ""
+def draft_card(v):
+    """Notes on `main` that have no release yet: the version and that it isn't released, nothing of
+    the notes themselves, since fixes are not announced before they are released."""
     return (
         '<article class="card rm-dev" id="{rid}"><h3><span id="v{ver}">In development: v{ver}</span> '
-        '<span class="pill partial">draft on main</span></h3><p>{lead}</p>{body}'
-        '<p class="small">Not released yet, so this can still change. '
-        '<a href="{url}">The draft notes, with upgrade steps and known issues</a></p></article>'
-    ).format(rid=ver_id(v), ver=version, lead=lead, body=body, url=_notes_url(v))
+        '<span class="pill partial">not released yet</span></h3></article>'
+    ).format(rid=ver_id(v), ver=ver_str(v))
 
 
 def cadence_svg(releases):
@@ -1122,9 +1129,9 @@ def _task_list(tasks):
                    for tid, title in tasks)
 
 
-def roadmap_next(drafts, notes, known, open_tasks, left):
+def roadmap_next(drafts, open_tasks, left, still_open):
     spec = GH + "spec/10-roadmap-and-tasks.md"
-    out = [draft_card(v, notes[v], known) for v in drafts]
+    out = [draft_card(v) for v in drafts]
     out.append('<div class="grid rm-next">')
     gate = ['<article class="card"><h3>Still open before 1.0</h3>']
     if open_tasks.get(10):
@@ -1146,6 +1153,10 @@ def roadmap_next(drafts, notes, known, open_tasks, left):
                  '<p class="small"><a href="{}">The whole roadmap</a></p></article>'.format(REPO, spec))
     out.append("".join(ideas))
     out.append("</div>")
+    other = still_open - len(open_tasks.get(10, [])) - len(later)
+    if other > 0:
+        out.append('<p class="muted">{} in other milestones: see <a href="{}">the roadmap file</a>.</p>'.format(
+            "1 more task is open" if other == 1 else "{} more tasks are open".format(other), spec))
     return "\n".join(out)
 
 
@@ -1184,7 +1195,7 @@ def render_roadmap(page, adrs, root=ROOT):
     cards, dots, issues, documented = [], [], set(), 0
     for i, (v, date) in enumerate(shipped):
         text = notes.get(v)
-        cards.append(release_card(v, date, text, known, i < 2))
+        cards.append(release_card(v, date, text, known, i < 2, i >= FULL_RELEASES))
         sections = parse_notes(text)["sections"] if text is not None else {}
         documented += any(t.startswith("Upgrading") for t in sections) and "Known issues" in sections
         issues |= issue_numbers(text or "")
@@ -1194,7 +1205,7 @@ def render_roadmap(page, adrs, root=ROOT):
     summary = roadmap_summary(shipped, issues, adrs, ticked, total) if shipped else empty
     page = page.replace("<!-- @roadmap-summary -->", summary)
     page = page.replace("<!-- @roadmap-cadence -->", cadence_svg(dots))
-    page = page.replace("<!-- @roadmap-next -->", roadmap_next(drafts, notes, known, open_tasks, left))
+    page = page.replace("<!-- @roadmap-next -->", roadmap_next(drafts, open_tasks, left, total - ticked))
     page = page.replace("<!-- @roadmap-areas -->", "".join(
         '<button type="button" data-area="{}" aria-pressed="false">{}</button>'.format(a, label)
         for a, label, _ in ROADMAP_AREAS))
@@ -2136,8 +2147,8 @@ def main():
         sys.exit(1)
     sizes = {n: os.path.getsize(os.path.join(out, n)) for n in written}
     for n, sz in sizes.items():
-        if sz > 500 * 1024:
-            sys.exit("{} is {} KiB (> 500 KiB page budget, DOC-005)".format(n, sz // 1024))
+        if sz > PAGE_BUDGET:
+            sys.exit("{} is {} KiB (> {} KiB page budget, DOC-005)".format(n, sz // 1024, PAGE_BUDGET // 1024))
     print("site OK: " + ", ".join("{} {:.1f} KiB".format(n, sz / 1024) for n, sz in sizes.items()))
     if not check_only:
         print("built into " + out)
