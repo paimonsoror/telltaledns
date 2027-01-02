@@ -2091,7 +2091,14 @@ pub(crate) async fn handle(
             }
             _ => {}
         }
-        local_part(&src, current, candidate, window, req.devices_only).await
+        Box::pin(local_part(
+            &src,
+            current,
+            candidate,
+            window,
+            req.devices_only,
+        ))
+        .await
     }
     .await;
     crate::forward::encode_answer(r)

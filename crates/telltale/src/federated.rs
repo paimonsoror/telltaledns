@@ -736,7 +736,7 @@ pub(crate) fn rpc_handler(
                 if ephemeral {
                     return Err("an ephemeral member can't run simulations".into());
                 }
-                return crate::simulate::handle(src, body).await;
+                return Box::pin(crate::simulate::handle(src, body)).await;
             }
             let mut known_site = String::new();
             if kind == crate::ship::KIND || kind == crate::ship::ROLLUP_KIND {
