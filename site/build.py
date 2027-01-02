@@ -11,13 +11,17 @@ No dependencies beyond the Python standard library (3.6+). It:
   6. checks the links into docs/ (headings and anchors, from the docs themselves, the site, the README,
      the UI and the chart notes, and the help topics) and the size of each docs page (DOC-006, DOC-005),
   7. fails if the four copies of the brand mark (the site's logo file, the inline logo in the site header,
-     the web UI's Logo component and its favicon) don't draw the same shapes.
+     the web UI's Logo component and its favicon) don't draw the same shapes,
+  8. fails if an alert rule kind of docs/config-schema.json is missing from monitoring.html,
+  9. adds the canonical and social-card tags to every indexed page, and writes sitemap.xml and
+     robots.txt.
 
 Usage: python3 site/build.py [--check] [--selftest]
   --check     builds into a temp dir and only validates
   --selftest  runs the tests of the docs checks (site/test_docs_links.py, site/test_docs_index.py,
-              site/test_brand_mark.py), of the change-to-tools map (site/test_gate_map.py) and of
-              the chart push (site/test_helm_push.py)
+              site/test_brand_mark.py), of the change-to-tools map (site/test_gate_map.py), of
+              the chart push (site/test_helm_push.py) and of the page checks and tags
+              (site/test_site_checks.py)
 """
 import datetime
 import difflib
@@ -100,10 +104,24 @@ def render_standards(page, data):
 # binary prints (`telltale config schema`), committed as docs/config-schema.json and kept
 # current by a test in telltale-config. Sections follow the order of a typical config.
 CONFIG_ORDER = [
-    "config_version", "node", "listen", "upstream", "upstream_group", "route", "list", "filter",
-    "group", "client", "clients", "record", "local", "access", "ratelimit", "special", "cache",
-    "telemetry", "api", "auth", "cluster",
+    "config_version", "node", "listen",
+    "dns", "dnssec", "special", "cache",
+    "upstream", "upstream_group", "upstream_check", "route",
+    "list", "filter", "service", "schedule", "rule",
+    "group", "client", "clients", "router", "dnsmasq_leases", "reverse_dns", "identify",
+    "record", "zone", "local",
+    "access", "ratelimit",
+    "telemetry", "exclusions", "anomaly_mute", "slo", "alerts", "probe", "watchdog",
+    "api", "auth", "agents", "simulate",
+    "cluster", "kubernetes", "drill",
+    "outbound", "updates", "support",
 ]
+
+
+def config_order_warnings(schema):
+    """A new top-level section still appears on config.html (after the others); this says to place it."""
+    return ["config: [{}] is not in CONFIG_ORDER (site/build.py), so it is listed last".format(k)
+            for k in sorted(schema["properties"]) if k not in CONFIG_ORDER]
 
 
 def _resolve(s, defs):
@@ -1083,6 +1101,72 @@ def coverage_errors(data):
     return errors
 
 
+# REQ: DOC-006 — monitoring.html lists the alert rules by hand: a kind the binary knows and the page
+# does not is a stale page.
+def alert_kinds(schema):
+    """The `when` values of an alert rule, from the configuration schema."""
+    when = schema["$defs"]["AlertWhen"]
+    kinds = list(when.get("enum", []))
+    for alt in when.get("oneOf", []) + when.get("anyOf", []):
+        kinds += [alt["const"]] if "const" in alt else alt.get("enum", [])
+    return kinds
+
+
+def alert_rule_errors(schema, page):
+    """Every alert rule kind has a row of its own in the table of monitoring.html's #alerts section."""
+    kinds = alert_kinds(schema)
+    if not kinds:
+        return ["docs/config-schema.json: no alert rule kinds found ($defs.AlertWhen)"]
+    m = re.search(r'<section id="alerts">.*?</section>', page, re.S)
+    rows = " ".join(re.findall(r'<th scope="row">(.*?)</th>', m.group(0), re.S)) if m else ""
+    listed = set(re.findall(r"<code>([a-z_]+)</code>", rows))
+    return ["monitoring.html: alert rule `{}` is in docs/config-schema.json but not in the alerts table".format(k)
+            for k in kinds if k not in listed]
+
+
+# REQ: DOC-001, DOC-005 — what a link to a page looks like elsewhere, and what a crawler is told.
+# The address is the repository's GitHub Pages address (no custom domain).
+SITE_URL = "https://paimonsoror.github.io/telltaledns/"
+OG_IMAGE = SITE_URL + "assets/og-card.png"
+NOT_INDEXED = ("install.html",)  # a redirect to start.html, marked noindex
+
+
+def page_url(name):
+    return SITE_URL if name == "index.html" else SITE_URL + name
+
+
+def add_meta(name, page):
+    """The canonical link and the OpenGraph and Twitter card tags, from the page's own title and
+    description."""
+    if name in NOT_INDEXED:
+        return page
+    title = re.search(r"<title>(.*?)</title>", page, re.S)
+    desc = re.search(r'<meta name="description" content="([^"]*)"', page)
+    if not title or not desc or "</head>" not in page:
+        sys.exit("{}: needs a <title>, a description and a </head>".format(name))
+
+    def attr(text):
+        return html.escape(html.unescape(text.strip()), quote=True)
+
+    tags = ['<link rel="canonical" href="{}">'.format(page_url(name))]
+    tags += ['<meta property="og:{}" content="{}">'.format(k, v) for k, v in (
+        ("type", "website"), ("site_name", "TelltaleDNS"), ("title", attr(title.group(1))),
+        ("description", attr(desc.group(1))), ("url", page_url(name)), ("image", OG_IMAGE),
+    )]
+    tags += ['<meta property="og:image:width" content="1200">', '<meta property="og:image:height" content="630">',
+             '<meta name="twitter:card" content="summary_large_image">']
+    return page.replace("</head>", "\n".join(tags) + "\n</head>", 1)
+
+
+def write_sitemap(out, names):
+    urls = "".join("  <url><loc>{}</loc></url>\n".format(html.escape(page_url(n))) for n in names if n not in NOT_INDEXED)
+    with open(os.path.join(out, "sitemap.xml"), "w", encoding="utf-8") as f:
+        f.write('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                + urls + "</urlset>\n")
+    with open(os.path.join(out, "robots.txt"), "w", encoding="utf-8") as f:
+        f.write("User-agent: *\nAllow: /\nSitemap: {}sitemap.xml\n".format(SITE_URL))
+
+
 def link_errors(out_dir, names):
     errors = []
     records = {}
@@ -1443,11 +1527,12 @@ def selftest():
     """Runs the tests of the docs checks: site/test_docs_links.py (links, anchors, size),
     site/test_docs_index.py (docs/index.py: the start page's contents list and stubs) and
     site/test_brand_mark.py (the four copies of the brand mark), site/test_gate_map.py (the tests of
-    tools/gate: the change-to-tools map still describes the repository, ADR-314) and
-    site/test_helm_push.py (the image workflow's chart push)."""
+    tools/gate: the change-to-tools map still describes the repository, ADR-314),
+    site/test_helm_push.py (the image workflow's chart push) and site/test_site_checks.py (the
+    alert-rule table, the order of the configuration page, the page tags and the sitemap)."""
     import unittest
     sys.path.insert(0, SITE)
-    suite = unittest.defaultTestLoader.loadTestsFromNames(["test_docs_links", "test_docs_index", "test_brand_mark", "test_gate_map", "test_helm_push"])
+    suite = unittest.defaultTestLoader.loadTestsFromNames(["test_docs_links", "test_docs_index", "test_brand_mark", "test_gate_map", "test_helm_push", "test_site_checks"])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     sys.exit(0 if result.wasSuccessful() else 1)
 
@@ -1541,6 +1626,7 @@ def main():
     arch = json.loads(read(os.path.join(SITE, "data", "architecture.json")))
     adrs, reqs = repo_ids()
     values_rows = parse_values(read(HELM_VALUES))
+    schema = json.loads(read(os.path.join(ROOT, "docs", "config-schema.json")))
     written = []
     for name in PAGES:
         page = read(os.path.join(SITE, name))
@@ -1551,7 +1637,7 @@ def main():
                    lambda m: '<details class="sub{}">'.format(" current" if slug in m.group(1).split() else ""), h)
         page = page.replace("<!-- @header -->", h).replace("<!-- @footer -->", footer)
         if name == "config.html":
-            page = render_config(page, json.loads(read(os.path.join(ROOT, "docs", "config-schema.json"))))
+            page = render_config(page, schema)
         if name == "helm-values.html":
             page = render_helm_values(page, values_rows)
         if name == "glossary.html":
@@ -1571,14 +1657,17 @@ def main():
         for gname, gpage in generated.items():
             if "<!-- @" in gpage:
                 sys.exit("{}: unreplaced marker".format(gname))
+            gpage = add_meta(gname, gpage)
             with open(os.path.join(out, gname), "w", encoding="utf-8") as f:
                 f.write(gpage)
             written.append(gname)
     build_search_index(out, PAGES)
+    write_sitemap(out, written)
     with open(os.path.join(out, ".nojekyll"), "w") as f:
         f.write("")
-    doc_warnings = []
+    doc_warnings = config_order_warnings(schema)
     errors = (coverage_errors(data) + nerds_errors(arch, adrs, reqs) + helm_values_errors(values_rows)
+              + alert_rule_errors(schema, read(os.path.join(out, "monitoring.html")))
               + link_errors(out, written) + docs_link_errors(ROOT, doc_warnings) + brand_errors(ROOT))
     for w in doc_warnings:
         print("warning: " + w, file=sys.stderr)

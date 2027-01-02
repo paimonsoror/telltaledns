@@ -31,6 +31,7 @@
   <h2>Everything a question went through</h2>
   <div class="grid">
     <div class="card"><h3>Dashboard</h3><p>Queries, blocked share, cache hits, NXDOMAIN, active devices, and latency percentiles, per minute for a week and per hour for over a year, by status, type, response code, and group.</p></div>
+    <div class="card"><h3 id="caused">What caused this?</h3><p>Drag across the dashboard chart, or click a point, to see how many queries that stretch had against the usual, the clients and names that added the most, the answers by status, and the changes made then. A <b>Clients</b> view of the same chart stacks the six busiest clients. Both are read from the query log, and only when you open them.</p></div>
     <div class="card"><h3>Query log</h3><p>Every question with its device, group, answer, and timings, in a compact columnar log built for search: filter by name, device, status, type, or latency, and see <b>Why?</b> on any row (the list and line that decided it).</p></div>
     <div class="card"><h3 id="change-markers">What changed, on every chart</h3><p>Thin lines on the time charts mark each configuration change (and whether it came from the web UI, the API, an AI agent, or Git, and who), new builds, restarts, list refreshes that changed the rules, rollouts, maintenance, pauses, cache flushes, and upstreams failing over. Hover one for what and who. Add your own note for what the network can't see, like a new access point or an ISP outage; Grafana draws the same changes from Prometheus.</p></div>
     <div class="card"><h3 id="heatmap">When it happens</h3><p>A heatmap of days by time of day, for the whole network, one device, or one name: a morning burst, a device that never sleeps, or a tablet's bedtime shows at a glance, with a typical-week view.</p></div>
@@ -73,6 +74,8 @@
     <div class="card"><h3 id="rhythm">Every device's rhythm</h3><p>For each domain a device talks to most, how its queries are spaced, from under a second to two hours: a time-sync loop every 2.5 s is one dark cell, a person browsing is a smear. Seen, not judged: only a new steady rhythm becomes a finding.</p></div>
     <div class="card"><h3>NXDOMAIN storms</h3><p>Bursts of failed lookups from one device: a broken app, or something hunting for a server.</p></div>
     <div class="card"><h3>New and generated-looking domains</h3><p>Each device's first-seen domains, scored for how machine-generated the name looks (DGA).</p></div>
+    <div class="card"><h3 id="relearn">A lasting change, learned again</h3><p>A device that took on a new job keeps being reported for its volume, because an hour over the bar is never learned. <b>Relearn this device…</b> on such a finding starts its volume baselines again, after showing what would be reset. Relearn only when you know why it changed.</p></div>
+    <div class="card"><h3 id="switches">Tune the detectors</h3><p>Switch a kind of finding off for every device, or set a volume floor: the fewest queries in an hour that a volume finding may have. Both are off by default, and both are in <b>Settings → Audit &amp; logs</b>, the API, or the configuration file.</p></div>
     <div class="card"><h3 id="mutes">Mute what is harmless</h3><p>A TV that looks up every address on the network once an hour is a storm to the detector and nothing to worry about. Mute that kind of finding for that device, for a week or for good: it is still recorded and listed, but stops counting in the badge, the alerts and the health level. Every other device is still checked, and the mute is shared by the whole cluster.</p></div>
   </div>
 </section>
@@ -89,12 +92,15 @@
           <tr><th scope="row"><code>group_on_backup</code>, <code>upstream_group_down</code></th><td>every regular upstream of a group is benched and a backup answers, or nothing in a group answers; one alert per node and group</td></tr>
           <tr><th scope="row"><code>node_down</code>, <code>sync_lag</code></th><td>a cluster node drops out, or falls behind the configuration</td></tr>
           <tr><th scope="row"><code>list_failing</code></th><td>a blocklist stops updating</td></tr>
+          <tr><th scope="row"><code>list_stale</code></th><td>a URL list's content hasn't changed for longer than <code>[filter] stale_after_days</code></td></tr>
           <tr><th scope="row"><code>servfail_rate</code></th><td>failures climb above a share of queries</td></tr>
           <tr><th scope="row"><code>slo_burn</code></th><td>an objective spends its monthly error budget too fast</td></tr>
           <tr><th scope="row"><code>probe_failing</code>, <code>cert_expiring</code></th><td>a listener stops answering its own check, or its certificate is about to expire</td></tr>
           <tr><th scope="row"><code>anomaly</code>, <code>new_device</code></th><td>a device behaves oddly, or a device appears for the first time</td></tr>
+          <tr><th scope="row"><code>chatty_loop</code></th><td>a device keeps asking one domain faster than every 30 seconds for an hour (information only, so <code>anomaly</code> leaves it out)</td></tr>
           <tr><th scope="row"><code>disk_full</code></th><td>a node's data disk fills up</td></tr>
           <tr><th scope="row"><code>plan_pending</code></th><td>an AI agent's change waits for your approval</td></tr>
+          <tr><th scope="row"><code>drill_report</code></th><td>a failover drill's report is ready, scheduled or started by hand: who followed and who was stuck</td></tr>
           <tr><th scope="row"><code>update_available</code></th><td>a newer TelltaleDNS build is out</td></tr>
           <tr><th scope="row"><code>maintenance</code></th><td>a node goes into maintenance, and when it's back</td></tr>
           <tr><th scope="row"><code>rollout_failed</code>, <code>cluster_pinned</code></th><td>a staged rollout failed on its canary nodes and the cluster went back to the version before; the cluster stays pinned to an older version</td></tr>
@@ -129,7 +135,7 @@ to = ["inbox"]</code></pre>
   <div class="grid">
     <div class="card"><h3>Prometheus and Grafana</h3><p>A <code>/metrics</code> endpoint with query, cache, upstream, filter, cluster, and host series, and a ready-made <a href="https://github.com/paimonsoror/telltaledns/blob/main/deploy/grafana/telltale-dashboard.json">Grafana dashboard</a>: service level, traffic by transport, latency, upstreams, filtering, cache, and the node itself (uptime, restarts after a crash or an OOM kill, CPU, temperature, disk), with configuration changes, list refreshes, and restarts marked on every panel. The Helm chart can add a ServiceMonitor, and alert and SLO burn-rate rules.</p></div>
     <div class="card"><h3>OpenTelemetry</h3><p>Metrics, query events, and sampled or slow queries as traces, over OTLP/HTTP to a collector or any OTLP backend.</p></div>
-    <div class="card"><h3>Event sinks</h3><p>Every query as a JSON line to a file, to syslog (RFC 5424, UDP or TCP), or batched to a webhook, with the same fields as the query log.</p></div>
+    <div class="card"><h3 id="siem">External log shipping &amp; SIEM</h3><p>Queries, audit records, anomalies and change markers to Splunk HEC, Grafana Loki, Elasticsearch or OpenSearch, OTLP/HTTP logs, syslog (RFC 5424 with JSON or CEF, over UDP, TCP or TLS, with a client certificate if you need one), any webhook, container <code>stdout</code>, or rotated files. Filter queries before they leave, compress with gzip or zstd, and let a webhook keep refused batches on disk (<code>spill_max_bytes</code>). Network and <code>stdout</code> destinations have presets, delivery status and <b>Send test</b> in <b>Settings → Audit &amp; logs</b>, and reload without a restart. <a href="guide-monitoring.html#export">Set one up</a>.</p></div>
     <div class="card"><h3>dnstap</h3><p>Raw query and response messages in the standard dnstap format, for DNS-specific tooling.</p></div>
   </div>
   <p class="muted">None of this sits on the query path: exports run in their own tasks with bounded buffers, and a slow collector loses events (logged) rather than slowing DNS down.</p>

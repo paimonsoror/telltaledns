@@ -267,9 +267,10 @@ upstream_group = "lan"</code></pre>
       <p>The dump holds no client data. Every release publishes the matching debug file, so the stacks in it can be turned into function names. Attach the dump, or a support package (which includes it), to an issue. <a href="https://github.com/paimonsoror/telltaledns/blob/main/docs/running/install-and-operate.md#when-a-node-stops-answering-the-watchdog">Details</a>.</p>
     </dd>
 
-    <dt id="q-breaker">Why do upstream health labels say "open", "closed", and "half_open"?</dt>
+    <dt id="q-breaker">What do "Benched" and "Probing" mean, and why does the API say "open"?</dt>
     <dd>
-      <p>They come from the circuit-breaker pattern, named after an electrical circuit: <b>closed</b> means current flows, so requests go through and the upstream is healthy. After enough failures the breaker trips <b>open</b> and the upstream is benched for a while: when more than half of its recent attempts failed, or after three failures in a row that its own answers don't explain (one slow name, asked while it answers everything else, doesn't bench it). <b>Half-open</b> lets a trial through to see whether it has recovered: the node's own health check, which asks a question an upstream that is up normally answers (one that refuses it is tried by a query instead). The same names appear in the API and in the <code>telltale_upstream_breaker_state</code> metric. Plainer labels for the web UI are <a href="https://github.com/paimonsoror/telltaledns/issues/9">planned</a>.</p>
+      <p>The web UI's <b>Upstreams</b> page says <b>Healthy</b> (answering), <b>Benched</b> (TelltaleDNS stopped asking it after failures) or <b>Probing</b> (a trial is checking whether it has recovered); hover a badge for the circuit breaker's own word. An upstream is benched when more than half of its recent attempts failed, or after three failures in a row that its own answers don't explain (one slow name, asked while it answers everything else, doesn't bench it). The trial is the node's own health check, which asks a question an upstream that is up normally answers (one that refuses it is tried by a query instead).</p>
+      <p>The API uses the circuit-breaker pattern's names: <b>closed</b> (healthy: requests go through, as current does through a closed circuit), <b>open</b> (benched) and <b>half_open</b> (probing). The <code>telltale_upstream_breaker_state</code> metric gives the same three as numbers: 0 closed, 1 half-open, 2 open.</p>
     </dd>
   </dl>
 </section>
