@@ -965,7 +965,7 @@
     ["{id} has a definition already: edit it instead.","{id} a déjà une définition : modifiez-la plutôt."]
   ],
   "copyFailed": [
-    ["Couldn't copy automatically. The text is now selected: press Ctrl+C (Cmd+C on a Mac) to copy it.","Copie automatique impossible. Le texte est maintenant sélectionné : appuyez sur Ctrl+C (Cmd+C sur Mac) pour le copier."]
+    ["Couldn't copy automatically. Select the text and press Ctrl+C (Cmd+C on a Mac), or choose Copy from the selection menu. The button selects it for you.","Copie automatique impossible. Sélectionnez le texte et appuyez sur Ctrl+C (Cmd+C sur Mac), ou choisissez Copier dans le menu de sélection. Le bouton le sélectionne pour vous."]
   ],
   "dashControls": [
     ["(primary)","(primaire)"],

@@ -123,6 +123,12 @@
   }
   const splitText = (parts: { k: keyof typeof PART_TEXT; n: number }[]) => parts.map((p) => `${num(p.n)} ${tk(PART_TEXT[p.k])}`).join(' · ');
 
+  /** A row opened again starts without what its last Copy said. */
+  function toggle(row: string, name: string) {
+    open[row] = !open[row];
+    if (copiedName === name) copied.reset();
+  }
+
   function copy(name: string, button: HTMLElement) {
     copiedName = name;
     void copied.copy(name, button.parentElement?.querySelector('code'));
@@ -155,7 +161,7 @@
               {#if tag}<span class="tag">{tag}</span>{/if}
             {/if}
           </span>
-          <button class="n" aria-expanded={!!open[r.key]} aria-label={t('Details for {name}', { name: it.name ?? p?.main ?? it.key })} onclick={() => (open[r.key] = !open[r.key])}>
+          <button class="n" aria-expanded={!!open[r.key]} aria-label={t('Details for {name}', { name: it.name ?? p?.main ?? it.key })} onclick={() => toggle(r.key, it.key)}>
             <span class="num">{num(r.count)}</span><span class="chev" aria-hidden="true"></span>
           </button>
         </div>

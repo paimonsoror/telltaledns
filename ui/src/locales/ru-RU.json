@@ -907,7 +907,7 @@
     ["{id} has a definition already: edit it instead.","У {id} уже есть определение: измените его."]
   ],
   "copyFailed": [
-    ["Couldn't copy automatically. The text is now selected: press Ctrl+C (Cmd+C on a Mac) to copy it.","Не удалось скопировать автоматически. Текст теперь выделен: нажмите Ctrl+C (на Mac — Cmd+C), чтобы скопировать его."]
+    ["Couldn't copy automatically. Select the text and press Ctrl+C (Cmd+C on a Mac), or choose Copy from the selection menu. The button selects it for you.","Не удалось скопировать автоматически. Выделите текст и нажмите Ctrl+C (на Mac — Cmd+C) или выберите «Копировать» в меню выделения. Кнопка выделит текст за вас."]
   ],
   "dashControls": [
     ["(primary)","(основной узел)"],

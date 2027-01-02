@@ -879,7 +879,7 @@
     ["{id} has a definition already: edit it instead.","{id} 已有定义：请直接编辑它。"]
   ],
   "copyFailed": [
-    ["Couldn't copy automatically. The text is now selected: press Ctrl+C (Cmd+C on a Mac) to copy it.","无法自动复制。文本现已选中：请按 Ctrl+C（Mac 上按 Cmd+C）复制。"]
+    ["Couldn't copy automatically. Select the text and press Ctrl+C (Cmd+C on a Mac), or choose Copy from the selection menu. The button selects it for you.","无法自动复制。请选中文本后按 Ctrl+C（Mac 上按 Cmd+C），或在选择菜单中点按“复制”。点击该按钮会为您选中文本。"]
   ],
   "dashControls": [
     ["(primary)","（主节点）"],

@@ -9,6 +9,11 @@
   let { toml }: { toml: string } = $props();
   const copied = useCopied();
   let shown = $state<HTMLElement>();
+  // Another snippet in the same place: what the last Copy said was not about it.
+  $effect(() => {
+    void toml;
+    copied.reset();
+  });
 </script>
 
 <div class="keep" data-testid="keep-in-git">

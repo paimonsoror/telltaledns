@@ -23,6 +23,8 @@ const ADMIN = { user: 'admin', pass: 'correct horse battery' };
 const CODES = Array.from({ length: 10 }, (_, i) => `code${i}-abcdef`);
 const uniq = (prefix: string) => `${prefix}-${Date.now().toString(36)}`;
 
+const NOTE = "Couldn't copy automatically. Select the text and press Ctrl+C (Cmd+C on a Mac), or choose Copy from the selection menu. The button selects it for you.";
+
 test.beforeAll(async ({ browser }) => {
   const context = await browser.newContext({ baseURL: LOCAL });
   const page = await context.newPage();
@@ -236,7 +238,7 @@ for (const site of SITES) {
     await button.evaluate((e) => e.scrollIntoView({ block: 'end' }));
     await button.click();
     const note = page.getByTestId('copy-failed');
-    await expect(note).toHaveText("Couldn't copy automatically. The text is now selected: press Ctrl+C (Cmd+C on a Mac) to copy it.");
+    await expect(note).toHaveText(NOTE);
     await expect(note).toHaveAttribute('role', 'status');
     // Seen, though its button was at the foot of the window.
     await expect(note).toBeInViewport();
@@ -275,4 +277,71 @@ test('api_005 a long response body that cannot be copied is shown whole before i
   await scope.getByRole('button', { name: 'Copy body', exact: true }).click();
   await expect(page.getByTestId('copy-failed')).toBeVisible();
   await expect.poll(() => page.evaluate(() => getSelection()?.toString().length)).toBe(filler.length + 'THE END'.length);
+});
+
+// The note outlives the selection, so it must be true without one.
+test('api_003 back on the tab the note claims no selection, and Copy selects the token again', async ({ page }) => {
+  await refuseCommand(page);
+  await signIn(page);
+  const t = await SITES[0].open(page);
+  await t.scope.getByRole('button', { name: 'Copy', exact: true }).click();
+  await expect(page.getByTestId('copy-failed')).toBeVisible();
+  await page.goto('/#/settings?tab=account');
+  await expect(page.locator('.new-token')).toHaveCount(0);
+  await page.goto('/#/settings?tab=tokens');
+  await expect(page.getByTestId('copy-failed')).toBeVisible();
+  expect(await selected(page)).toBe('');
+  await expect(page.getByTestId('copy-failed')).not.toContainText('is now selected');
+  await t.scope.getByRole('button', { name: 'Copy', exact: true }).click();
+  await expect.poll(() => selected(page)).toBe(t.text);
+  await t.done?.();
+});
+
+// The note is about one Copy: it does not stand by a row opened again, or by text that was never tried.
+test('api_005 a top list row opened again has no note from before', async ({ page }) => {
+  await refuseCommand(page);
+  await signIn(page);
+  const t = await SITES[6].open(page);
+  await t.scope.getByRole('button', { name: 'Copy', exact: true }).click();
+  await expect(page.getByTestId('copy-failed')).toBeVisible();
+  const details = page.getByRole('button', { name: /^Details for / }).first();
+  await details.click();
+  await expect(page.locator('.tl .full')).toHaveCount(0);
+  await details.click();
+  await expect(page.locator('.tl .full code')).toHaveText(t.text);
+  await expect(page.getByTestId('copy-failed')).toHaveCount(0);
+});
+
+test('api_005 another "Keep it in Git" block in the same place has no note from the last one', async ({ page }) => {
+  await refuseCommand(page);
+  await signIn(page);
+  const domains = ['one.copy.e2e.test', 'two.copy.e2e.test'];
+  await page.route('**/api/v1/forwards', (r) =>
+    r.fulfill({ json: { items: domains.map((domain) => ({ domain, servers: ['192.0.2.1'], source: 'api', stub: false })) } }),
+  );
+  await page.route('**/api/v1/forwards/*', (r) =>
+    r.fulfill({ json: { applied: true, configVersion: 9, impact: '', warnings: [], keepInGit: `# remove ${new URL(r.request().url()).pathname.split('/').pop()}` } }),
+  );
+  await page.goto('/#/local-dns');
+  await page.getByRole('button', { name: `Stop sending ${domains[0]}` }).click();
+  const box = page.getByTestId('keep-in-git');
+  await expect(box.locator('pre')).toHaveText(`# remove ${domains[0]}`);
+  await box.getByRole('button', { name: 'Copy', exact: true }).click();
+  await expect(page.getByTestId('copy-failed')).toBeVisible();
+  await page.getByRole('button', { name: `Stop sending ${domains[1]}` }).click();
+  await expect(box.locator('pre')).toHaveText(`# remove ${domains[1]}`);
+  await expect(page.getByTestId('copy-failed')).toHaveCount(0);
+});
+
+test('api_005 a curl command edited after a Copy has no note about the old one', async ({ page }) => {
+  await refuseCommand(page);
+  await signIn(page);
+  const scope = await explorer(page);
+  await scope.getByTestId('explorer-search').fill('/api/v1/lists/{name}');
+  await scope.getByTestId('explorer-op-PUT-/api/v1/lists/{name}').click();
+  await scope.getByTestId('explorer-copy-curl').click();
+  await expect(page.getByTestId('copy-failed')).toBeVisible();
+  await scope.getByTestId('explorer-path-name').fill('edited');
+  await expect(scope.getByTestId('explorer-curl-preview')).toContainText('/api/v1/lists/edited');
+  await expect(page.getByTestId('copy-failed')).toHaveCount(0);
 });

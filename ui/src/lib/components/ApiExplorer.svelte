@@ -183,7 +183,6 @@
     resp = null;
     showFullBody = false;
     bodyError = null;
-    copied.curl.reset();
     copied.body.reset();
 
     const nextPath: Record<string, string> = {};
@@ -259,6 +258,11 @@
         })
       : '',
   );
+  // A command edited since its Copy: what that said was about the old one.
+  $effect(() => {
+    void curlSnippet;
+    copied.curl.reset();
+  });
 
   async function copyBody() {
     if (await copied.body.copy(resp?.text ?? '', bodyShown)) return;
