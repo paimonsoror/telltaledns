@@ -25679,7 +25679,7 @@
               "string",
               "null"
             ],
-            "description": "Why `url` didn't give the list, the last time another address answered. An agent gets\nit without the text of any line."
+            "description": "Why `url` didn't give the list, the last time another address answered. It can name an\naddress: an agent never gets it."
           },
           "fallback": {
             "type": "boolean",

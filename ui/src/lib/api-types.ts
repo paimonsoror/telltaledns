@@ -9047,8 +9047,8 @@ export interface components {
         /** @description REQ: FLT-020 — the address that supplied the copy of a list in use. */
         ListServedFrom: {
             /**
-             * @description Why `url` didn't give the list, the last time another address answered. An agent gets
-             *     it without the text of any line.
+             * @description Why `url` didn't give the list, the last time another address answered. It can name an
+             *     address: an agent never gets it.
              */
             addressError?: string | null;
             /** @description It isn't the list's `url`: the copy was fetched there because `url` didn't give it. */

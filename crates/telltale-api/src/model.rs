@@ -978,8 +978,8 @@ pub struct ListServedFrom {
     /// For a fallback: since when the copy has come from other addresses than `url`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub since_unix_seconds: Option<u64>,
-    /// Why `url` didn't give the list, the last time another address answered. An agent gets
-    /// it without the text of any line.
+    /// Why `url` didn't give the list, the last time another address answered. It can name an
+    /// address: an agent never gets it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub address_error: Option<String>,
     /// For a fallback: the place of the serving address in the list's `mirrors`, from 0. Absent

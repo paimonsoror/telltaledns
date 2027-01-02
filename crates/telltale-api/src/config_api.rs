@@ -1311,11 +1311,17 @@ pub(crate) async fn check_list(
         r.mirrors.clear();
     }
     let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
+    let mut detail = serde_json::json!({ "ok": r.ok, "rules": r.rules, "error": r.error });
+    // REQ: FLT-020 — which other hosts the node was asked to reach; never a mirror's path. None
+    // for an agent, for which none is asked.
+    if !r.mirrors.is_empty() {
+        detail["mirrorHosts"] = r.mirrors.iter().map(|m| m.host.clone()).collect();
+    }
     auth.record(
         &actor,
         "check.list",
         url.as_str().unwrap_or("(rules)"),
-        &serde_json::json!({ "ok": r.ok, "rules": r.rules, "error": r.error }),
+        &detail,
     );
     // REQ: AGT-009 (review 06 q5) — likewise for a download that failed.
     if p.agent.is_some() && r.detail == "not downloaded" {

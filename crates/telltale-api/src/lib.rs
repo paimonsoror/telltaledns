@@ -2902,11 +2902,11 @@ async fn lists(
             for m in &mut l.mirrors {
                 *m = secret_fields::hide_url_credentials(m);
             }
-            if agent
-                && let Some(from) = &mut l.served_from
-                && let Some(e) = &from.address_error
-            {
-                from.address_error = Some(config_api::error_without_text(e));
+            // REQ: AGT-009 — why `url` didn't give the copy in use can name an address (refused,
+            // timed out, a redirect's): an agent gets the host that did, never that, as from
+            // Check now.
+            if agent && let Some(from) = &mut l.served_from {
+                from.address_error = None;
             }
         }
         Ok(items)
