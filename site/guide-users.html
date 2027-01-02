@@ -309,7 +309,7 @@ trusted_proxies = ["10.42.0.5/32"]   # your ingress controller's address</code><
   <h2>Users in a cluster</h2>
   <p><b>Users and tokens are the primary's, everywhere.</b> Users (passwords, roles, two-factor settings, recovery codes) and API and agent tokens are made and changed on the primary, and every node takes them within seconds. You sign in to any node with the same account, and a token works against any node. Only hashes travel, over the cluster's encrypted channel.</p>
   <ul>
-    <li>On a replica, changing a user, a password, two-factor settings, or a token is refused with a pointer to the primary.</li>
+    <li>On a replica, changing a user, a password, two-factor settings, or a token is refused with a pointer to the primary. <b>Settings → API tokens</b> says so before you try, with <b>Create token</b> and <b>Revoke</b> off.</li>
     <li>Sessions stay per node: signing in to a second node is a second sign-in (with SSO, a silent redirect).</li>
     <li>Users that exist only on a replica (an admin made before it joined) keep working there. If the primary has a user of the same name, the primary's account and password take over on every node.</li>
     <li>A promoted replica becomes the place to manage users, with everything it had synced.</li>

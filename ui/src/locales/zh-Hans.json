@@ -2471,6 +2471,8 @@
     ["A simulation replays the query log with and without a change and shows what would have been answered differently. It never touches DNS answers and runs at background priority; at query-log privacy level 1 or above names can't be replayed.","模拟会带变更和不带变更各重放一遍查询日志，并显示哪些应答会不一样。它从不影响 DNS 应答，以后台优先级运行；查询日志隐私等级为 1 或更高时无法重放名称。"],
     ["API reference: <openapi/> (OpenAPI 3.1).","API 参考：<openapi/>（OpenAPI 3.1）。"],
     ["API tokens","API 令牌"],
+    ["API tokens are managed on the cluster's primary ({primary}). Create and revoke them there.","API 令牌在集群的主节点（{primary}）上管理。请在主节点上创建和撤销。"],
+    ["API tokens are managed on the cluster's primary. Create and revoke them there.","API 令牌在集群的主节点上管理。请在主节点上创建和撤销。"],
     ["Account","账户"],
     ["Action","操作"],
     ["Active · disable","启用中 · 禁用"],

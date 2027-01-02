@@ -26133,6 +26133,13 @@
             "type": "integer",
             "format": "int64"
           },
+          "identityPrimary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Present on a cluster replica, where users, passwords, two-factor settings, and tokens are\nmanaged on the primary and a change to them here is refused: what the primary is called\n(empty if this node has no name for it). Absent on a node that manages them itself."
+          },
           "oidcProvider": {
             "type": [
               "string",

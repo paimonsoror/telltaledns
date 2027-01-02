@@ -2798,6 +2798,8 @@
     ["A simulation replays the query log with and without a change and shows what would have been answered differently. It never touches DNS answers and runs at background priority; at query-log privacy level 1 or above names can't be replayed.","Une simulation rejoue le journal des requêtes avec et sans une modification, et indique quelles réponses auraient été différentes. Elle ne modifie jamais les réponses DNS et s’exécute en arrière-plan avec une priorité réduite ; à partir du niveau de confidentialité 1 du journal des requêtes, les noms ne peuvent pas être rejoués."],
     ["API reference: <openapi/> (OpenAPI 3.1).","Référence de l’API : <openapi/> (OpenAPI 3.1)."],
     ["API tokens","Jetons API"],
+    ["API tokens are managed on the cluster's primary ({primary}). Create and revoke them there.","Les jetons API sont gérés sur le nœud primaire du cluster ({primary}). Créez-les et révoquez-les sur ce nœud."],
+    ["API tokens are managed on the cluster's primary. Create and revoke them there.","Les jetons API sont gérés sur le nœud primaire du cluster. Créez-les et révoquez-les sur ce nœud."],
     ["Account","Compte"],
     ["Action","Action"],
     ["Active · disable","Actif · désactiver"],

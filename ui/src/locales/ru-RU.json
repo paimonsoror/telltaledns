@@ -2756,6 +2756,8 @@
     ["A simulation replays the query log with and without a change and shows what would have been answered differently. It never touches DNS answers and runs at background priority; at query-log privacy level 1 or above names can't be replayed.","Симуляция проигрывает журнал запросов с изменением и без него и показывает, что было бы отвечено иначе. Она не затрагивает DNS-ответы и работает с фоновым приоритетом; при уровне приватности журнала запросов 1 и выше имена проиграть нельзя."],
     ["API reference: <openapi/> (OpenAPI 3.1).","Справочник API: <openapi/> (OpenAPI 3.1)."],
     ["API tokens","API-токены"],
+    ["API tokens are managed on the cluster's primary ({primary}). Create and revoke them there.","API-токены управляются на основном узле кластера ({primary}). Создавайте и отзывайте их там."],
+    ["API tokens are managed on the cluster's primary. Create and revoke them there.","API-токены управляются на основном узле кластера. Создавайте и отзывайте их там."],
     ["Account","Учётная запись"],
     ["Action","Действие"],
     ["Active · disable","Активен · отключить"],

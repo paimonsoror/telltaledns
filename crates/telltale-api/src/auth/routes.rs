@@ -611,6 +611,12 @@ pub struct Me {
     /// the wall.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<String>,
+    // REQ: CLU-003 (T9.1, ADR-045)
+    /// Present on a cluster replica, where users, passwords, two-factor settings, and tokens are
+    /// managed on the primary and a change to them here is refused: what the primary is called
+    /// (empty if this node has no name for it). Absent on a node that manages them itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_primary: Option<String>,
 }
 
 /// Whether setup is needed and who is signed in (public).
@@ -952,6 +958,7 @@ fn me(auth: &Auth, u: &User, p: Option<&Principal>) -> Result<Me, Problem> {
         }
         .to_owned(),
         display: p.and_then(|p| p.display.clone()),
+        identity_primary: auth.identity_primary(),
     })
 }
 

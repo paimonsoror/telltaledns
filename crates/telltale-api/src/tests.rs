@@ -11364,3 +11364,54 @@ async fn flt_020_the_check_audit_names_the_mirror_hosts_asked() {
     assert!(!by_operator.contains("secret-path"), "{by_operator}");
     assert!(!by_agent.contains("mirror.example"), "{by_agent}");
 }
+
+// REQ: CLU-003, API-003 — a replica says so, and names the primary, to a signed-in caller only:
+// `GET /auth/status` is public. A node that manages accounts itself sends no field at all.
+#[tokio::test]
+async fn clu_003_me_names_the_primary_only_to_a_signed_in_caller_on_a_replica() {
+    let (app, _) = app();
+    let anonymous = || {
+        Request::get("/api/v1/auth/status")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let signed_in = |uri: &str| {
+        Request::get(uri)
+            .header("cookie", &app.cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let sign_in = || {
+        let body = serde_json::json!({"username": "root", "password": "correct horse battery"});
+        Request::post("/api/v1/auth/login")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    // A named primary, a primary with no name to give, and a node that manages accounts itself.
+    for primary in [Some("pi-primary"), Some(""), None] {
+        app.auth.set_identity_primary(primary.map(str::to_owned));
+        let want = primary.map(serde_json::Value::from);
+
+        let (s, _, v) = send(&app, anonymous()).await;
+        assert_eq!(
+            (s, v["authenticated"].as_bool()),
+            (StatusCode::OK, Some(false))
+        );
+        let public = v.to_string();
+        assert!(
+            !public.contains("identityPrimary") && !public.contains("pi-primary"),
+            "{public}"
+        );
+
+        let (s, _, v) = send(&app, signed_in("/api/v1/auth/status")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(v["user"].get("identityPrimary"), want.as_ref(), "{v}");
+        let (s, _, v) = send(&app, signed_in("/api/v1/auth/me")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(v.get("identityPrimary"), want.as_ref(), "{v}");
+        let (s, _, v) = send(&app, sign_in()).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v["user"].get("identityPrimary"), want.as_ref(), "{v}");
+    }
+}
