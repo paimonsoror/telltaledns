@@ -9005,6 +9005,33 @@ fn mute_expiry(body: Option<&serde_json::Value>) -> Result<(), Problem> {
         })
 }
 
+/// REQ: FLT-020, API-002 — refuses the list `name` as written (`after`) when a mirror it didn't
+/// have (`before`) is one [`telltale_config::mirrors::mirror_problems`] names.
+fn new_mirrors_guard(
+    name: &str,
+    before: &telltale_config::Config,
+    after: &telltale_config::Config,
+) -> Result<(), Problem> {
+    let find = |c: &telltale_config::Config| c.list.iter().position(|l| l.name.as_str() == name);
+    let Some(at) = find(after) else {
+        return Ok(());
+    };
+    let list = &after.list[at];
+    let had = find(before)
+        .and_then(|i| before.list[i].mirrors.as_deref())
+        .unwrap_or_default();
+    let refused: Vec<String> = telltale_config::mirrors::mirror_problems(list)
+        .into_iter()
+        .filter(|(i, _)| list.mirrors.as_ref().is_some_and(|m| !had.contains(&m[*i])))
+        .map(|(i, why)| format!("list[{at}].mirrors[{i}]: {why}"))
+        .collect();
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(Problem::new(Code::InvalidConfig, refused.join("; ")))
+    }
+}
+
 /// ADR-069 — one kind's change: returns (the entry before, the body to store).
 fn override_step<T>(
     name: &str,
@@ -10228,6 +10255,11 @@ fn plan_override(
             };
             Problem::new(Code::InvalidConfig, errs.join("; "))
         })?;
+    // REQ: FLT-020, API-002 — a write adds no mirror that could never be fetched. One the list has
+    // already is kept: an earlier version took it, and the list must stay writable.
+    if w.kind == ManagedKind::List && w.body.is_some() {
+        new_mirrors_guard(&name, before_cfg, &merged)?;
+    }
     // REQ: DNS-018, API-002 (ADR-284) — the zone's records are read as the reload reads them (a
     // value of the type, a CNAME alone at its name), so a record that wouldn't load is refused
     // here, before anything is stored.

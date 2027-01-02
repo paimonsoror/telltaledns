@@ -2775,6 +2775,153 @@ async fn flt_020_a_copy_stored_before_the_upgrade() {
     assert!(e.contains("far fewer rules"), "{e}");
 }
 
+/// The stored metadata of list `l` with the switch to another address 30 days back, and a
+/// fetcher that reads it.
+fn long_away(f: &Fetcher, dir: &std::path::Path) -> Arc<Fetcher> {
+    let mut m = meta_of(f, "l");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    m.mirror_since = Some(now - 30 * 86_400);
+    f.store().save_meta("l", &m).unwrap();
+    fetcher(dir, settings(), &[])
+}
+
+/// An error body with a date in a header comment.
+fn dated_error(day: u8) -> String {
+    format!("! Last modified: {day:02} Jan 2025 12:00 UTC\n<html>oops</html>\n")
+}
+
+/// REQ: FLT-020 — a body from `url` that is refused says nothing about what `url` published: when
+/// `url` is back with a copy dated between its last good one and that body's date, it takes the
+/// list back.
+#[tokio::test]
+async fn flt_020_invalid_url_body_does_not_poison_url_published() {
+    let a = Author::new().await;
+    a.set("github.test", 200, &published(10, 3));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let s = a.list("github.test");
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+
+    a.set("github.test", 200, &dated_error(20));
+    a.set("gitlab.test", 200, &published(15, 3));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(from_of(&f, &s), mirror("gitlab.test", true));
+
+    a.set("github.test", 200, &published(14, 3));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(from_of(&f, &s), primary(false));
+}
+
+/// REQ: FLT-020 — nor does a refused body with an old date, for a node that never had `url`'s
+/// copy: a later rolled-back copy is still not taken for what `url` publishes now.
+#[tokio::test]
+async fn flt_020_an_unusable_older_body_is_not_what_url_published() {
+    let a = Author::new().await;
+    a.set("github.test", 503, "");
+    a.set("gitlab.test", 200, &published(15, 3));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let s = a.list("github.test");
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    let stored = meta_of(&f, "l");
+    let f = long_away(&f, tmp.path());
+
+    a.set("github.test", 200, &dated_error(5));
+    f.refresh_one(&s).await;
+    a.set("github.test", 200, &published(7, 3));
+    f.refresh_one(&s).await;
+    assert_eq!(from_of(&f, &s), mirror("gitlab.test", true));
+    assert_eq!(meta_of(&f, "l").content_hash, stored.content_hash);
+}
+
+/// REQ: FLT-020, FLT-004 — a copy from `url` held for shrinking gets its second look, also after a
+/// long time on a mirror: holding it doesn't count as `url` having served it before.
+#[tokio::test]
+async fn flt_020_a_held_url_copy_gets_its_second_look() {
+    let a = Author::new().await;
+    a.set("github.test", 200, &published(10, 3000));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let s = a.list("github.test");
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    a.set("github.test", 503, "");
+    a.set("gitlab.test", 200, &published(15, 3000));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    let f = long_away(&f, tmp.path());
+
+    a.set("github.test", 200, &published(14, 1000));
+    let got = f.refresh_one(&s).await;
+    assert!(matches!(got, Outcome::Held(_)), "{got:?}");
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(from_of(&f, &s), primary(false));
+    assert_eq!(meta_of(&f, "l").rules, Some(1000));
+}
+
+/// REQ: FLT-020 — once `url` is set to the mirror that supplied the copy, the copy is from the
+/// list's own address: the old address's error is not said of it.
+#[tokio::test]
+async fn flt_020_changing_url_to_active_mirror_clears_address_error_in_served() {
+    let a = Author::new().await;
+    a.set("github.test", 503, "");
+    a.set("gitlab.test", 200, &published(10, 3));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let s = a.list("github.test");
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    let got = served(&s, &meta_of(&f, "l")).unwrap();
+    assert!(got.fallback && got.address_error.unwrap().contains("503"));
+
+    // Before any refresh of the new `url`.
+    let moved = a.list("gitlab.test");
+    let got = served(&moved, &meta_of(&f, "l")).unwrap();
+    assert!(!got.fallback);
+    assert_eq!(got.address_error, None);
+    assert_eq!(got.since, None);
+}
+
+/// REQ: FLT-020 — what was passed over was judged against the copy in use then, at an address the
+/// list had then: a new copy, or an address taken off the list, drops it.
+#[tokio::test]
+async fn flt_020_passed_over_copies_are_dropped_with_the_copy_or_the_mirror() {
+    let a = Author::new().await;
+    a.set("github.test", 200, &published(10, 3000));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let s = a.list("github.test");
+    f.refresh_one(&s).await;
+    let passed = |f: &Fetcher| -> Vec<String> {
+        meta_of(f, "l")
+            .passed_over
+            .iter()
+            .map(|p| host_of(&p.url).split(':').next().unwrap().to_owned())
+            .collect()
+    };
+
+    a.set("github.test", 503, "");
+    a.set("gitlab.test", 200, &published(9, 3001));
+    assert!(matches!(f.refresh_one(&s).await, Outcome::Failed(_)));
+    assert_eq!(passed(&f), ["gitlab.test"]);
+
+    // The address is no longer the list's.
+    let mut without = s.clone();
+    without
+        .addresses
+        .fallbacks
+        .retain(|m| !m.url.contains("gitlab.test"));
+    assert!(matches!(f.refresh_one(&without).await, Outcome::Failed(_)));
+    assert_eq!(passed(&f), Vec::<String>::new());
+
+    // Another copy is stored.
+    assert!(matches!(f.refresh_one(&s).await, Outcome::Failed(_)));
+    assert_eq!(passed(&f), ["gitlab.test"]);
+    a.set("codeberg.test", 200, &published(11, 3000));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(passed(&f), Vec::<String>::new());
+}
+
 /// REQ: FLT-020 — after `url` changed, the stored copy is another list's: nothing of the new one
 /// is compared with it.
 #[tokio::test]

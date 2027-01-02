@@ -739,6 +739,9 @@ impl Fetcher {
         let same = meta.is_copy_of(url);
         // What the list's error shows a Refresh now would take; set again below if it still does.
         let shown = meta.size_refused.take();
+        // What was passed over at an address the list no longer has.
+        meta.passed_over
+            .retain(|p| others.iter().any(|f| f.url == p.url));
         if !is_copy_of_list(spec, meta, url) {
             meta.url_published = None;
         }
@@ -930,7 +933,12 @@ impl Fetcher {
                     if let Some((new, stored)) = older_than_stored(meta, &data, now)
                         && !url_is_current(meta, new, spec.refresh, now)
                     {
-                        meta.url_published = meta.url_published.max(Some(new));
+                        // Only the first date seen at `url` can be new here (a later one is no
+                        // newer than what is recorded), and only a list's counts: an error body
+                        // with a date in it is not something `url` published.
+                        if meta.url_published.is_none() && self.is_usable(data).await {
+                            meta.url_published = Some(new);
+                        }
                         return Err(Own {
                             why: older_at_url(new, stored),
                             older: Some((new, stored)),
@@ -938,12 +946,13 @@ impl Fetcher {
                         });
                     }
                 }
-                meta.url_published = meta.url_published.max(published);
                 match self.accept(spec, meta, same_list, data, now).await {
                     Ok(outcome) => {
                         // A held body keeps the stored copy's validators, so the next conditional
-                        // GET fetches it again rather than answering 304.
+                        // GET fetches it again rather than answering 304. Nor does it count as
+                        // published by `url` yet: its second look would find it no newer.
                         if !matches!(outcome, Outcome::Held(_)) {
+                            meta.url_published = meta.url_published.max(published);
                             url.clone_into(&mut meta.source);
                             meta.content_url = Some(url.to_owned());
                             meta.etag = etag;
@@ -976,6 +985,17 @@ impl Fetcher {
         } else {
             Ok(Got::failed(why))
         }
+    }
+
+    /// Whether `data` is a list with at least one rule. Off the runtime, as [`Self::accept`] is.
+    async fn is_usable(&self, data: Vec<u8>) -> bool {
+        let max_invalid = self.settings.max_invalid_percent;
+        tokio::task::spawn_blocking(move || {
+            sanity_check(&data).is_ok()
+                && mirror::inspect(&data, max_invalid).is_ok_and(|found| found.rules > 0)
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// One request to another address than `url`, and what its answer makes of the list.
@@ -1164,6 +1184,8 @@ impl Fetcher {
         meta.rules = Some(facts.rules);
         meta.published = facts.published;
         meta.last_changed = Some(now);
+        // Everything passed over was judged against the copy replaced here.
+        meta.passed_over.clear();
         came_from_other(meta, url, &from, own_error, now);
         meta.mirror_etag = etag;
         meta.mirror_last_modified = last_modified;

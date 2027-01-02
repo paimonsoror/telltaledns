@@ -3089,7 +3089,8 @@ const MAX_LIST_MIRRORS: usize = 4;
 
 /// REQ: FLT-020 (ADR-337) — a list's `mirrors`: only beside a `url`, few, `https`, each once, and
 /// without a user name, password or query (a mirror's address is shown as it is written). Messages
-/// name the entry by its place, never by its text.
+/// name the entry by its place, never by its text. What [`crate::mirrors::mirror_problems`] finds
+/// is a warning only: an earlier version took it, and a node that holds one still starts.
 fn list_mirrors(
     l: &crate::schema::FilterList,
     mirrors: &[crate::SafeString],
@@ -3131,6 +3132,9 @@ fn list_mirrors(
         if !seen.insert(m) {
             r.err(&at, "is listed twice");
         }
+    }
+    for (i, why) in crate::mirrors::mirror_problems(l) {
+        r.warn(format!("{p}.mirrors[{i}]: {why}"));
     }
 }
 

@@ -18,8 +18,23 @@ const FUTURE_SECS: u64 = 86_400;
 const GROWTH_MIN_RULES: u64 = 1_000;
 /// How far into a list its header is read.
 const HEADER_LINES: usize = 100;
-/// Names a built-in mirror's copy may not block with everything below them.
-const PROTECTED_SUFFIXES: [&str; 4] = ["com", "net", "org", "arpa"];
+/// Names a built-in mirror's copy may not block with everything below them: the largest and the
+/// reserved top-level domains, the reverse-lookup trees and the home network's domain. A rule for
+/// a name below one of them is an ordinary rule.
+const PROTECTED_SUFFIXES: [&str; 12] = [
+    "com",
+    "net",
+    "org",
+    "arpa",
+    "in-addr.arpa",
+    "ip6.arpa",
+    "home.arpa",
+    "gov",
+    "edu",
+    "mil",
+    "int",
+    "local",
+];
 
 /// The address that supplied the copy of a list in use (only for lists that have other addresses,
 /// or whose copy came from one).
@@ -67,7 +82,9 @@ pub fn served(spec: &ListSpec, meta: &ListMeta) -> Option<Served> {
         origin,
         fallback,
         since: meta.mirror_since.filter(|_| fallback),
-        address_error: meta.primary_error.clone(),
+        // Only of a copy `url` didn't give: after `url` is set to the address that supplied it,
+        // the error is another address's.
+        address_error: meta.primary_error.clone().filter(|_| fallback),
     })
 }
 
@@ -120,7 +137,7 @@ pub(super) fn inspect(data: &[u8], max_invalid_percent: u8) -> Result<Inspected,
 
 /// REQ: FLT-020 — why `rule` is more than a mirror from the built-in table may say: it can only
 /// block names, spelled out (`$denyallow` and `$dnstype` only narrow a block), and not a whole one
-/// of the largest top-level domains.
+/// of [`PROTECTED_SUFFIXES`].
 fn beyond_plain_block(rule: &Rule) -> Option<&'static str> {
     let m = &rule.modifiers;
     if rule.action != Action::Block {
@@ -134,7 +151,7 @@ fn beyond_plain_block(rule: &Rule) -> Option<&'static str> {
     }
     PROTECTED_SUFFIXES
         .contains(&name.as_str())
-        .then_some("a rule for a whole top-level domain")
+        .then_some("a rule for a whole top-level domain or reserved name")
 }
 
 /// REQ: FLT-020 — the checks a copy from a built-in mirror passes on its own, without a stored copy
@@ -265,11 +282,11 @@ pub(super) fn older_than(new: u64, stored: u64) -> String {
 }
 
 /// REQ: FLT-020 — when the list says it was published (unix seconds): a `Last modified:` line, else
-/// a `Version:` line that is a date, among its header comments. A date more than a day ahead of
+/// a `Version:` line that is a date, else an `Updated:` line, among its header comments. A date more than a day ahead of
 /// `now` is ignored; one less than that ahead counts as `now`, so no copy is ever newer than the
 /// moment it was seen.
 pub(super) fn publication(data: &[u8], now: u64) -> Option<u64> {
-    let mut version = None;
+    let (mut version, mut updated) = (None, None);
     for line in data.split(|&b| b == b'\n').take(HEADER_LINES) {
         let line = String::from_utf8_lossy(line);
         let line = line.trim().trim_start_matches('\u{feff}');
@@ -290,21 +307,26 @@ pub(super) fn publication(data: &[u8], now: u64) -> Option<u64> {
         } else if key.eq_ignore_ascii_case("version") && version.is_none() {
             let value = value.trim();
             version = date_time(value).or_else(|| version_date(value));
+        } else if key.eq_ignore_ascii_case("updated") && updated.is_none() {
+            updated = date_time(value.trim());
         }
     }
-    version.and_then(|t| ahead(t, now))
+    version.or(updated).and_then(|t| ahead(t, now))
 }
 
 fn ahead(t: u64, now: u64) -> Option<u64> {
     (t <= now.saturating_add(FUTURE_SECS)).then(|| t.min(now))
 }
 
-/// `31 Dec 2026 07:54 UTC`, or `2026-12-31T07:54:00Z` and its variants (a space, no seconds, an
-/// offset).
+/// `31 Dec 2026 07:54 UTC` (also after a weekday, as RFC 2822 writes it), or
+/// `2026-12-31T07:54:00Z` and its variants (a space, no seconds, an offset).
 #[allow(clippy::many_single_char_names)] // the parts of a date, by their usual letters
 fn date_time(s: &str) -> Option<u64> {
     let mut words = s.split_ascii_whitespace();
     let mut first = words.next()?;
+    if first.strip_suffix(',').is_some_and(is_weekday) {
+        first = words.next()?;
+    }
     let mut joined_time = None;
     if first.contains('-')
         && let Some((date, time)) = first.split_once('T')
@@ -348,7 +370,11 @@ fn date_time(s: &str) -> Option<u64> {
         other => {
             let (sign, rest) = other.split_at_checked(1)?;
             let (oh, om) = rest.split_once(':').or_else(|| rest.split_at_checked(2))?;
-            let off = oh.parse::<u64>().ok()?.min(14) * 3600 + om.parse::<u64>().ok()?.min(59) * 60;
+            let (oh, om) = (oh.parse::<u64>().ok()?, om.parse::<u64>().ok()?);
+            if oh > 14 || om > 59 {
+                return None;
+            }
+            let off = oh * 3600 + om * 60;
             match sign {
                 "+" => local.checked_sub(off),
                 "-" => local.checked_add(off),
@@ -356,6 +382,23 @@ fn date_time(s: &str) -> Option<u64> {
             }
         }
     }
+}
+
+/// `Wed` or `Wednesday`, whatever the case.
+fn is_weekday(s: &str) -> bool {
+    [
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+    ]
+    .iter()
+    .any(|day| {
+        s.eq_ignore_ascii_case(day) || day.get(..3).is_some_and(|d| s.eq_ignore_ascii_case(d))
+    })
 }
 
 /// `2026.1231.0754.10` (year, month and day, time) or `202612310754`.
@@ -384,7 +427,17 @@ fn version_date(s: &str) -> Option<u64> {
 
 /// Days from 1970-01-01 to a date of the proleptic Gregorian calendar, 2000 to 2200.
 fn days_since_epoch(y: u64, m: u32, d: u32) -> Option<u64> {
-    if !(2000..=2200).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+    if !(2000..=2200).contains(&y) || !(1..=12).contains(&m) {
+        return None;
+    }
+    let leap = y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
+    let last = match m {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=last).contains(&d) {
         return None;
     }
     let y = if m <= 2 { y - 1 } else { y };
@@ -493,6 +546,89 @@ mod tests {
             "it has no rules"
         );
         assert!(check_built_in_copy(b"<html>", 50).is_err());
+    }
+
+    /// REQ: FLT-020 — only dates and UTC offsets that exist; the RFC 2822 weekday and an
+    /// `Updated:` line are read.
+    #[test]
+    fn flt_020_calendar_and_timezone_validation() {
+        for bad in [
+            "2026-02-29",
+            "2026-02-31",
+            "2026-04-31",
+            "31 Feb 2026 00:00 UTC",
+            "31 Jun 2026",
+            "2100-02-29",
+            "2026-12-31T07:54:00+25:00",
+            "2026-12-31T07:54:00+05:99",
+            "2026-12-31T07:54:00-15:00",
+        ] {
+            assert_eq!(date_time(bad), None, "{bad}");
+        }
+        assert_eq!(version_date("202602310754"), None);
+        for good in [
+            "2028-02-29",
+            "2000-02-29",
+            "2026-12-31T07:54:00+14:00",
+            "2026-12-31T07:54:00-0330",
+        ] {
+            assert!(date_time(good).is_some(), "{good}");
+        }
+        for header in [
+            "! Last modified: Wed, 31 Dec 2026 07:54:00 GMT\n",
+            "! Last modified: Thursday, 31 Dec 2026 08:54:00 +0100\n",
+            "# Updated: 31 Dec 2026 07:54 UTC\n",
+            "! Updated: 2026-12-31T07:54:00Z\n",
+            "! Version: 1.2.3\n! Updated: 31 Dec 2026 07:54 UTC\n",
+            // A dated `Version:` comes before `Updated:`, and `Last modified:` before both.
+            "! Updated: 1 Dec 2026 07:54 UTC\n! Version: 202612310754\n",
+            "! Updated: 1 Dec 2026 07:54 UTC\n! Last modified: 31 Dec 2026 07:54 UTC\n",
+        ] {
+            assert_eq!(publication(header.as_bytes(), NOW), Some(T), "{header:?}");
+        }
+        for header in [
+            "! Updated: daily\n",
+            "! Last modified: Soon, 31 Dec 2026 07:54 UTC\n",
+        ] {
+            assert_eq!(publication(header.as_bytes(), NOW), None, "{header:?}");
+        }
+    }
+
+    /// REQ: FLT-020 — a built-in mirror's copy can't block all of a reverse-lookup tree, of the
+    /// home network's domain, or of a reserved top-level domain; names below them can be blocked.
+    #[test]
+    fn flt_020_protected_suffixes_block_reverse_and_reserved_tlds() {
+        for name in [
+            "in-addr.arpa",
+            "ip6.arpa",
+            "home.arpa",
+            "gov",
+            "edu",
+            "mil",
+            "int",
+            "local",
+        ] {
+            for line in [
+                format!("||{name}^"),
+                format!("*.{name}"),
+                format!("||{name}^$dnstype=A"),
+            ] {
+                let text = format!("||x.example^\n{line}\n");
+                let e = check_built_in_copy(text.as_bytes(), 50).unwrap_err();
+                assert!(e.contains("top-level domain"), "{line}: {e}");
+            }
+        }
+        for ok in [
+            "||ads.gov^\n",
+            "||1.168.192.in-addr.arpa^\n",
+            "||printer.home.arpa^\n",
+            "||x.local^\n",
+            "||zip^\n",
+            // Hosts files name `local` for themselves: it is no rule.
+            "0.0.0.0 local\n0.0.0.0 ads.example\n",
+        ] {
+            assert!(check_built_in_copy(ok.as_bytes(), 50).is_ok(), "{ok:?}");
+        }
     }
 
     fn rules(n: usize) -> String {
