@@ -271,3 +271,46 @@ async fn clu_003_an_offline_promotion_takes_the_applied_users_in() {
     assert!(a.auth.state().user_by_name("ana").unwrap().is_none());
     assert_eq!(a.status(&anas).await, StatusCode::UNAUTHORIZED);
 }
+
+// REQ: CLU-003, CLU-008 (ADR-340) — where a replica says accounts are managed, it names the primary
+// as every other answer does: by its `[node] name` before its site. Both while it takes a version in
+// and at its next start.
+#[tokio::test]
+async fn clu_003_a_replica_names_the_primary_by_its_label() {
+    let a = NodeA::new();
+    a.auth
+        .create_user("root", "a long enough password", UserRole::Admin, true, 10)
+        .unwrap();
+    let bytes = serde_json::to_vec(&a.auth.state().export_identities().unwrap()).unwrap();
+    let blob = blob_ref("identities.json", &bytes);
+    BlobStore::open(a.dir.path())
+        .unwrap()
+        .put(&blob, &bytes)
+        .unwrap();
+    // `default`: the site of a node that joined without `--site`.
+    let primary = node::NodeRecord {
+        node_id: "the-other-primary".into(),
+        site: "default".into(),
+        name: "pi-primary".into(),
+        eligible: true,
+        advertise: Vec::new(),
+        joined: 0,
+        witness: false,
+        ephemeral: false,
+    };
+    follow_as(a.dir.path(), &a.files, &a.src, b"{}", (3, 50), |m| {
+        m.identities = Some(blob);
+        m.nodes = vec![primary];
+    })
+    .await
+    .unwrap();
+    assert_eq!(a.auth.identity_primary().as_deref(), Some("pi-primary"));
+
+    a.auth.set_identity_primary(None);
+    let cluster = Cluster::new(
+        node::Identity::load(a.dir.path()).unwrap().unwrap(),
+        "0.1.0",
+    );
+    mark_identity_primary(&a.src, &cluster);
+    assert_eq!(a.auth.identity_primary().as_deref(), Some("pi-primary"));
+}
