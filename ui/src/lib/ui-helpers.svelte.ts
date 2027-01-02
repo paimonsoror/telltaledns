@@ -2,34 +2,83 @@
 // copy that says so, a button that is off while its request runs, and a button that asks twice. Each returns state
 // the page reads (`on`, `is`); the words stay with the page, which owns the messages.
 
-/** Writes `text` to the clipboard. False where the page may not (it is neither HTTPS nor localhost): the text stays on the page to copy by hand. */
+// REQ: API-005 — every Copy button of the UI writes through here. The UI is plain HTTP on the LAN by default, where a
+// browser has no clipboard API, so there the copy command takes the text from a text area.
+
+/** Writes `text` to the clipboard. False where the browser let it be written neither way: the caller then says so. */
 export async function copyText(text: string): Promise<boolean> {
+  // Only an HTTPS or localhost page has this. Without it nothing is awaited here, and the command below runs in the click.
+  if (navigator.clipboard) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Refused: the command may still do it.
+    }
+  }
+  return copyByCommand(text);
+}
+
+/** The text in a text area out of sight, selected, and the copy command; the area goes and the focus comes back. */
+function copyByCommand(text: string): boolean {
+  const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.readOnly = true;
+  // Fixed, so that focusing it scrolls nothing; 16px, below which iOS Safari zooms in on a focused field.
+  area.style.cssText = 'position:fixed;top:0;left:-9999px;font-size:16px';
+  document.body.append(area);
   try {
-    await navigator.clipboard.writeText(text);
-    return true;
+    area.focus({ preventScroll: true });
+    area.select();
+    area.setSelectionRange(0, text.length); // iOS Safari: `select()` alone takes nothing from a read-only area.
+    return document.execCommand('copy'); // false, not an exception, where the browser refuses
   } catch {
     return false;
+  } finally {
+    area.remove();
+    before?.focus({ preventScroll: true });
   }
 }
 
-/** `on` is true for `ms` after a copy that worked, and never after one that did not. */
+/** Selects what `el` shows, so that Ctrl+C takes it; a closed `<details>` it sits in is opened, to show it. */
+export function selectElementText(el: Element | null | undefined) {
+  if (!el) return;
+  const box = el.closest('details');
+  if (box) box.open = true;
+  getSelection()?.selectAllChildren(el);
+}
+
+/** `on` is true for `ms` after a copy that worked. `failed` is true after one that did not, and stays until the next
+ * copy or `reset()`: what is shown once must not be lost by believing it was copied. */
 export function useCopied(ms = 2000) {
-  let on = $state(false);
+  let state = $state<'idle' | 'copied' | 'failed'>('idle');
   let timer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => () => clearTimeout(timer));
   const reset = () => {
     clearTimeout(timer);
-    on = false;
+    state = 'idle';
   };
   return {
     get on() {
-      return on;
+      return state === 'copied';
+    },
+    get failed() {
+      return state === 'failed';
     },
     reset,
-    async copy(text: string) {
+    /** `shown` is the element on the page that shows `text`: it is selected when the copy did not work. */
+    async copy(text: string, shown?: Element | null) {
       reset();
-      on = await copyText(text);
-      if (on) timer = setTimeout(reset, ms);
+      const ok = await copyText(text);
+      if (ok) {
+        state = 'copied';
+        timer = setTimeout(reset, ms);
+      } else {
+        state = 'failed';
+        selectElementText(shown);
+      }
+      return ok;
     },
   };
 }

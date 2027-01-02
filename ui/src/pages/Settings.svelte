@@ -14,6 +14,7 @@
   import Tabs, { activeTab, type TabItem } from '../lib/components/Tabs.svelte';
   import TabPanel from '../lib/components/TabPanel.svelte';
   import WallDisplays from '../lib/components/WallDisplays.svelte';
+  import CopyFailed from '../lib/components/CopyFailed.svelte';
   import SupportPackage from '../lib/components/SupportPackage.svelte';
   import DomainIcon from '../lib/icons/DomainIcon.svelte';
   import { iconPrefs, setIconPrefs } from '../lib/icons/prefs.svelte';
@@ -292,8 +293,11 @@
     });
   }
 
-  // REQ: API-003 — a copy says "Copied" for about two seconds, and only when the clipboard took the text.
+  // REQ: API-003 — a copy says "Copied" for about two seconds, and only when the clipboard took the text; one that did not
+  // work says so and selects the text, here on the page.
   const copied = { token: useCopied(), codes: useCopied() };
+  let tokenShown = $state<HTMLElement>();
+  let codesShown = $state<HTMLElement>();
 
   let totp = $state<S['TotpSetup'] | null>(null);
   let totpCode = $state('');
@@ -752,8 +756,9 @@
         {#if recovery.length}
           <div class="notice warn">
             <T ctx="settings" msg={"<strong>Save these recovery codes now.</strong> Each works once if you lose your phone; they won't be shown again."} {strong} />
-            <ul class="codes mono" translate="no">{#each recovery as c (c)}<li>{c}</li>{/each}</ul>
-            <div class="foot"><button onclick={() => copied.codes.copy(recovery.join('\n'))}>{copied.codes.on ? t('Copied') : t('Copy codes')}</button></div>
+            <ul class="codes mono" translate="no" bind:this={codesShown}>{#each recovery as c (c)}<li>{c}</li>{/each}</ul>
+            <div class="foot"><button onclick={() => copied.codes.copy(recovery.join('\n'), codesShown)}>{copied.codes.on ? t('Copied') : t('Copy codes')}</button></div>
+            {#if copied.codes.failed}<CopyFailed />{/if}
           </div>
         {/if}
         {#if session.user.totpEnabled}
@@ -908,11 +913,12 @@
         <div class="notice ok new-token">
           <strong>{t('Copy the token now; it won\'t be shown again.')}</strong>
           <div class="row">
-            <code class="token" translate="no">{secret}</code>
-            <button onclick={() => copied.token.copy(secret)}>{copied.token.on ? t('Copied') : t('Copy')}</button>
+            <code class="token" translate="no" bind:this={tokenShown}>{secret}</code>
+            <button onclick={() => copied.token.copy(secret, tokenShown)}>{copied.token.on ? t('Copied') : t('Copy')}</button>
             <button onclick={() => testInExplorer(secret)} data-testid="test-token-in-explorer">{t('Test in explorer')}</button>
             <button class="link" onclick={() => (newToken = null)}>{t('Done')}</button>
           </div>
+          {#if copied.token.failed}<CopyFailed />{/if}
         </div>
       {/if}
       <ErrorNote error={tokenLoadError} />

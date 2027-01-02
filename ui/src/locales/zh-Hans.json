@@ -878,6 +878,9 @@
     ["overrides the file","覆盖文件中的设置"],
     ["{id} has a definition already: edit it instead.","{id} 已有定义：请直接编辑它。"]
   ],
+  "copyFailed": [
+    ["Couldn't copy automatically. The text is now selected: press Ctrl+C (Cmd+C on a Mac) to copy it.","无法自动复制。文本现已选中：请按 Ctrl+C（Mac 上按 Cmd+C）复制。"]
+  ],
   "dashControls": [
     ["(primary)","（主节点）"],
     ["Group","分组"],

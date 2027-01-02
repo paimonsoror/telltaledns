@@ -964,6 +964,9 @@
     ["overrides the file","remplace la valeur du fichier"],
     ["{id} has a definition already: edit it instead.","{id} a déjà une définition : modifiez-la plutôt."]
   ],
+  "copyFailed": [
+    ["Couldn't copy automatically. The text is now selected: press Ctrl+C (Cmd+C on a Mac) to copy it.","Copie automatique impossible. Le texte est maintenant sélectionné : appuyez sur Ctrl+C (Cmd+C sur Mac) pour le copier."]
+  ],
   "dashControls": [
     ["(primary)","(primaire)"],
     ["Group","Groupe"],

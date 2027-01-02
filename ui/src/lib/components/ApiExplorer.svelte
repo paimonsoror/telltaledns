@@ -4,12 +4,14 @@
   the session cookie never masks a token's scope, and 401 never logs the user out), defaults
   `dryRun=true` where supported, and handles JSON, problem+json, SSE, and binary responses. -->
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { getCsrf } from '../api';
   import { markHeld } from '../autostart';
   import { num } from '../format';
   import { session } from '../session.svelte';
   import { tr } from '../i18n';
+  import { selectElementText, useCopied } from '../ui-helpers.svelte';
+  import CopyFailed from './CopyFailed.svelte';
   import {
     buildCurl,
     buildRequestUrl,
@@ -98,8 +100,9 @@
   let requestError = $state<string | null>(null);
   let resp = $state<ExplorerResponse | null>(null);
   let showFullBody = $state(false);
-  let copiedCurl = $state(false);
-  let copiedBody = $state(false);
+  const copied = { curl: useCopied(1800), body: useCopied(1800) };
+  let curlShown = $state<HTMLElement>();
+  let bodyShown = $state<HTMLElement>();
 
   let activeAbort: AbortController | null = null;
   let lastNonce = -1;
@@ -180,6 +183,8 @@
     resp = null;
     showFullBody = false;
     bodyError = null;
+    copied.curl.reset();
+    copied.body.reset();
 
     const nextPath: Record<string, string> = {};
     for (const p of op.pathParams) nextPath[p.name] = '';
@@ -255,18 +260,13 @@
       : '',
   );
 
-  async function copyText(text: string, which: 'curl' | 'body') {
-    try {
-      await navigator.clipboard.writeText(text);
-      if (which === 'curl') {
-        copiedCurl = true;
-        setTimeout(() => (copiedCurl = false), 1800);
-      } else {
-        copiedBody = true;
-        setTimeout(() => (copiedBody = false), 1800);
-      }
-    } catch {
-      // Clipboard may be unavailable on non-HTTPS origins; ignore cleanly.
+  async function copyBody() {
+    if (await copied.body.copy(resp?.text ?? '', bodyShown)) return;
+    // A long body is shown in part: all of it must be on the page to be selected.
+    if (resp?.truncated && !showFullBody) {
+      showFullBody = true;
+      await tick();
+      selectElementText(bodyShown);
     }
   }
 
@@ -312,6 +312,8 @@
     revokeDownload(resp);
     resp = null;
     showFullBody = false;
+    copied.curl.reset();
+    copied.body.reset();
     requestError = null;
     running = true;
 
@@ -883,16 +885,17 @@
             {/if}
             <button
               type="button"
-              onclick={() => copyText(curlSnippet, 'curl')}
+              onclick={() => copied.curl.copy(curlSnippet, curlShown)}
               data-testid="explorer-copy-curl"
             >
-              {copiedCurl ? t('Copied curl') : t('Copy curl')}
+              {copied.curl.on ? t('Copied curl') : t('Copy curl')}
             </button>
           </div>
+          {#if copied.curl.failed}<CopyFailed />{/if}
 
           <details class="curl-box">
             <summary>{t('curl command')}</summary>
-            <pre class="mono code-block" translate="no" data-testid="explorer-curl-preview">{curlSnippet}</pre>
+            <pre class="mono code-block" translate="no" data-testid="explorer-curl-preview" bind:this={curlShown}>{curlSnippet}</pre>
           </details>
 
           {#if requestError}
@@ -912,12 +915,13 @@
                   <button
                     type="button"
                     class="link copy-resp"
-                    onclick={() => copyText(resp?.text ?? '', 'body')}
+                    onclick={copyBody}
                   >
-                    {copiedBody ? t('Copied') : t('Copy body')}
+                    {copied.body.on ? t('Copied') : t('Copy body')}
                   </button>
                 {/if}
               </div>
+              {#if copied.body.failed}<CopyFailed />{/if}
 
               {#if resp.headers.length > 0}
                 <details class="resp-headers">
@@ -943,7 +947,7 @@
                     <div class="muted small" translate="no">{resp.problem.hint}</div>
                   {/if}
                 </div>
-                <pre class="mono code-block" translate="no" data-testid="explorer-response-body">{resp.text}</pre>
+                <pre class="mono code-block" translate="no" data-testid="explorer-response-body" bind:this={bodyShown}>{resp.text}</pre>
               {:else if resp.kind === 'sse'}
                 <p class="muted small">
                   {streaming
@@ -974,7 +978,7 @@
                   resp.truncated && !showFullBody
                     ? resp.text.slice(0, MAX_RENDER_CHARS)
                     : resp.text}
-                <pre class="mono code-block" translate="no" data-testid="explorer-response-body">{shown || t('(empty response)')}</pre>
+                <pre class="mono code-block" translate="no" data-testid="explorer-response-body" bind:this={bodyShown}>{shown || t('(empty response)')}</pre>
                 {#if resp.truncated && !showFullBody}
                   <button type="button" class="link" onclick={() => (showFullBody = true)}>
                     {t('Show full response')}

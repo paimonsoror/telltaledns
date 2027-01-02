@@ -197,36 +197,21 @@ test('api_003 Copy codes copies the recovery codes one per line, and says Copied
   await expect(notice.getByRole('button', { name: 'Copy codes', exact: true })).toBeVisible({ timeout: 10_000 });
 });
 
-for (const how of ['the page has no clipboard', 'the clipboard refuses the text'] as const) {
-  test(`api_003 when ${how}, neither Copy button says Copied`, async ({ page }) => {
-    await page.addInitScript((mode) => {
-      const value = mode === 'none' ? undefined : { writeText: () => Promise.reject(new DOMException('refused', 'NotAllowedError')), readText: () => Promise.resolve('') };
-      Object.defineProperty(navigator, 'clipboard', { value, configurable: true });
-    }, how === 'the page has no clipboard' ? 'none' : 'refused');
-    await signIn(page);
-    await showRecoveryCodes(page);
-    const notice = page.locator('.notice.warn', { hasText: 'Save these recovery codes now.' });
-    await notice.getByRole('button', { name: 'Copy codes', exact: true }).click();
-    await settle(page);
-    // Counted once, not retried: a Copied that showed for a moment would go back to Copy by itself.
-    expect(await page.getByRole('button', { name: 'Copied' }).count()).toBe(0);
-    // The codes stay on the page to copy by hand.
-    await expect(notice.locator('ul.codes li')).toHaveCount(10);
-
-    const name = uniq('ux-noclip');
-    try {
-      await page.goto('/#/settings?tab=tokens');
-      await createTokenInPage(page, name);
-      const token = page.locator('.new-token');
-      await token.getByRole('button', { name: 'Copy', exact: true }).click();
-      await settle(page);
-      expect(await page.getByRole('button', { name: 'Copied' }).count()).toBe(0);
-      await expect(token.locator('code.token')).toContainText('tt_');
-    } finally {
-      await dropTokens(page, name);
-    }
+// A page with no clipboard at all (plain HTTP), and a browser that refuses both ways, are 34-copy.spec.ts's.
+test('api_003 when the clipboard refuses the text, Copy codes still copies it by the copy command', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.addInitScript(() => {
+    const real = navigator.clipboard;
+    const refusing = { writeText: () => Promise.reject(new DOMException('refused', 'NotAllowedError')), readText: () => real.readText() };
+    Object.defineProperty(navigator, 'clipboard', { value: refusing, configurable: true });
   });
-}
+  await signIn(page);
+  await showRecoveryCodes(page);
+  const notice = page.locator('.notice.warn', { hasText: 'Save these recovery codes now.' });
+  await notice.getByRole('button', { name: 'Copy codes', exact: true }).click();
+  await expect(notice.getByRole('button', { name: 'Copied', exact: true })).toBeVisible();
+  expect((await page.evaluate(() => navigator.clipboard.readText())).split('\n')).toEqual(CODES);
+});
 
 // ---- #205: a button that sends a request is disabled while it runs
 

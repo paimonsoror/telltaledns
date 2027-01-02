@@ -906,6 +906,9 @@
     ["overrides the file","перекрывает файл"],
     ["{id} has a definition already: edit it instead.","У {id} уже есть определение: измените его."]
   ],
+  "copyFailed": [
+    ["Couldn't copy automatically. The text is now selected: press Ctrl+C (Cmd+C on a Mac) to copy it.","Не удалось скопировать автоматически. Текст теперь выделен: нажмите Ctrl+C (на Mac — Cmd+C), чтобы скопировать его."]
+  ],
   "dashControls": [
     ["(primary)","(основной узел)"],
     ["Group","Группа"],
