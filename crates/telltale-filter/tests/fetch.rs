@@ -3335,3 +3335,90 @@ async fn flt_020_the_header_limit_through_a_proxy() {
     assert!(why.contains("no response"), "{why}");
     assert!(!why.contains("other addresses tried"), "{why}");
 }
+
+/// Resolves to loopback; the second lookup of a name starting `redirect-proxy` never ends
+/// (`fails`: it fails at once), so the proxy is lost between one redirect hop and the next.
+#[derive(Default)]
+struct SecondLookup {
+    seen: AtomicUsize,
+    fails: bool,
+}
+
+impl Resolve for SecondLookup {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, String>> + Send + 'a>> {
+        Box::pin(async move {
+            if host.starts_with("redirect-proxy") && self.seen.fetch_add(1, Ordering::SeqCst) == 1 {
+                if self.fails {
+                    return Err(format!("cannot resolve {host}"));
+                }
+                std::future::pending::<()>().await;
+            }
+            Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
+        })
+    }
+}
+
+/// REQ: FLT-020, OPS-004 — the limit is shared by all redirect hops, so it can run out while the
+/// proxy is being reached again for a later one. The proxy answered the hop before: that is an
+/// ordinary timeout, and a mirror is tried. A proxy that fails by itself there is still the
+/// proxy's failure.
+#[tokio::test]
+async fn flt_020_a_redirect_through_a_proxy_that_runs_out_of_time_tries_a_mirror() {
+    for fails in [false, true] {
+        let a = three_sites().await;
+        a.set("github.test", 302, &a.url("cdn.test"));
+        a.set("cdn.test", 200, &published(10, 3));
+        let port = connect_proxy(a.srv.addr).await;
+        let proxy = Proxy::parse(&format!("http://redirect-proxy.test:{port}")).unwrap();
+        let resolver = SecondLookup {
+            fails,
+            ..SecondLookup::default()
+        };
+        let client = Client::new(Arc::new(resolver), &[])
+            .unwrap()
+            .with_proxy(Some(proxy));
+        let tmp = tempfile::tempdir().unwrap();
+        let f = limited_with(tmp.path(), client, HEAD);
+        let s = a.list("github.test");
+
+        let got = refreshed_soon(&f, &s).await;
+        if fails {
+            let Outcome::Failed(why) = got else {
+                panic!("{got:?}");
+            };
+            assert!(why.starts_with("proxy redirect-proxy.test:"), "{why}");
+            assert!(!why.contains("other addresses tried"), "{why}");
+            assert_eq!(a.asked(), ["github.test"]);
+        } else {
+            assert_eq!(got, Outcome::Updated);
+            assert_eq!(a.asked(), ["github.test", "gitlab.test"]);
+            assert_eq!(from_of(&f, &s), mirror("gitlab.test", true));
+            assert_no_response(&f);
+        }
+    }
+}
+
+/// REQ: FLT-020, OPS-004 — a proxy that takes the connection and never opens the tunnel: still
+/// said to be at the proxy, and the other addresses are tried, as after the tunnel's own limit.
+#[tokio::test]
+async fn flt_020_the_header_limit_in_a_proxy_tunnel_names_the_proxy() {
+    let a = three_sites().await;
+    let mute = silent().await;
+    let proxy = Proxy::parse(&format!("http://proxy.test:{}", mute.port())).unwrap();
+    let client = Client::new(Arc::new(Loopback), &[])
+        .unwrap()
+        .with_proxy(Some(proxy));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = limited_with(tmp.path(), client, HEAD);
+
+    let got = refreshed_soon(&f, &a.list("github.test")).await;
+    let Outcome::Failed(why) = got else {
+        panic!("{got:?}");
+    };
+    assert!(why.starts_with("proxy proxy.test:"), "{why}");
+    assert!(why.contains("no response"), "{why}");
+    assert!(why.contains("other addresses tried"), "{why}");
+}

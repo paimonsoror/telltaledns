@@ -383,9 +383,10 @@ impl Client {
         max_bytes: u64,
         header_limit: Option<Duration>,
     ) -> Result<Response, HttpError> {
-        let headers_by = header_limit.map(|limit| HeadersBy {
+        let mut headers_by = header_limit.map(|limit| HeadersBy {
             at: Instant::now() + limit,
             limit,
+            redirected: false,
         });
         let mut uri: Uri = url
             .parse()
@@ -401,6 +402,9 @@ impl Client {
                         )));
                     }
                     uri = next;
+                    if let Some(h) = &mut headers_by {
+                        h.redirected = true;
+                    }
                 }
             }
         }
@@ -621,17 +625,20 @@ impl Client {
                 )));
             }
             // REQ: OPS-004 (ADR-332) — a proxy that can't be reached is said to be the proxy.
-            // REQ: FLT-020 — so is one that the header limit ends the wait for: the failure is
-            // the proxy's, and no other address is tried through it.
-            let tcp = by(
-                headers_by,
-                self.connect_direct(proxy.host(), proxy.port(), false),
-            )
-            .await
-            .map_err(|mut e| {
+            let unreachable = |mut e: HttpError| {
                 e.message = format!("proxy {}: {}", proxy_debug_host(&proxy), e.message);
                 e.at(FailedAt::Proxy(ProxyFailure::Unreachable))
-            })?;
+            };
+            let reach = self.connect_direct(proxy.host(), proxy.port(), false);
+            // REQ: FLT-020 — when the header limit ends the wait for a proxy that had all of
+            // it, that is the proxy's failure too, and no other address is tried through it.
+            // After a redirect the proxy had answered and the time went elsewhere: an ordinary
+            // timeout.
+            let tcp = if headers_by.is_some_and(|h| h.redirected) {
+                by(headers_by, async { reach.await.map_err(unreachable) }).await?
+            } else {
+                by(headers_by, reach).await.map_err(unreachable)?
+            };
             let tunnel = async {
                 match tokio::time::timeout(CONNECT_TIMEOUT, proxy.tunnel(tcp, host, port)).await {
                     Ok(Ok(s)) => Ok((s, true)),
@@ -647,7 +654,16 @@ impl Client {
                     .at(FailedAt::Proxy(ProxyFailure::TimedOut))),
                 }
             };
-            return by(headers_by, tunnel).await;
+            // REQ: FLT-020 — a wait that the header limit ends here is still said to be at
+            // the proxy, as after the tunnel's own time limit (whose failures, like the
+            // others of the tunnel, already are).
+            return by(headers_by, tunnel).await.map_err(|mut e| {
+                if e.failed == FailedAt::Other {
+                    e.message = format!("proxy {}: {}", proxy_debug_host(&proxy), e.message);
+                    e.failed = FailedAt::Proxy(ProxyFailure::TimedOut);
+                }
+                e
+            });
         }
         by(
             headers_by,
@@ -714,6 +730,8 @@ impl Client {
 struct HeadersBy {
     at: Instant,
     limit: Duration,
+    /// The request is past its first redirect: part of the limit went to earlier hops.
+    redirected: bool,
 }
 
 /// `step` of a request, given up on at `headers_by`.
@@ -721,7 +739,7 @@ async fn by<T>(
     headers_by: Option<HeadersBy>,
     step: impl Future<Output = Result<T, HttpError>>,
 ) -> Result<T, HttpError> {
-    let Some(HeadersBy { at, limit }) = headers_by else {
+    let Some(HeadersBy { at, limit, .. }) = headers_by else {
         return step.await;
     };
     tokio::time::timeout_at(at, step).await.unwrap_or_else(|_| {
