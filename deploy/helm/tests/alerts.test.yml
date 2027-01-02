@@ -537,3 +537,27 @@ tests:
           - exp_labels: { severity: warning, job: telltale-metrics, instance: pi, list: typo }
             exp_annotations:
               summary: Filter list typo has never refreshed successfully on pi and its latest refresh failed (check its URL, path or rules).
+
+  # REQ: FLT-020 — a list on a mirror's copy for a day fires, and clears when its own address is
+  # back; one on its own address and one that switched only 12 hours ago don't.
+  - interval: 1m
+    input_series:
+      - series: 'telltale_list_fallback_in_use{job="telltale-metrics",instance="ctrl",list="ads"}'
+        values: "1x1500 0x60"
+      - series: 'telltale_list_fallback_in_use{job="telltale-metrics",instance="ctrl",list="own"}'
+        values: "0x1560"
+      - series: 'telltale_list_fallback_in_use{job="telltale-metrics",instance="ctrl",list="late"}'
+        values: "0x720 1x840"
+    alert_rule_test:
+      - eval_time: 23h
+        alertname: TelltaleDNSListOnFallback
+        exp_alerts: []
+      - eval_time: 24h30m
+        alertname: TelltaleDNSListOnFallback
+        exp_alerts:
+          - exp_labels: { severity: warning, job: telltale-metrics, instance: ctrl, list: ads }
+            exp_annotations:
+              summary: "Filter list ads on ctrl has used a copy from another address, not from its own, for over a day."
+      - eval_time: 25h30m
+        alertname: TelltaleDNSListOnFallback
+        exp_alerts: []
