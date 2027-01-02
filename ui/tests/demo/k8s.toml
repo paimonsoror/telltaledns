@@ -1,0 +1,52 @@
+# The screenshot demo's second server (run.sh): made-up Kubernetes apps. Their pods come from
+# data.py through the server's fixture hook (TELLTALE_KUBERNETES_FIXTURE), so there is no cluster
+# and no API server; each pod asks from its own loopback address (traffic.py ... k8s).
+[node]
+data_dir = "__DEMO__/k8s-data"
+name = "k8s-dns"
+
+[[listen]]
+proto = "udp"
+addr = "127.0.0.1:26353"
+
+[[upstream]]
+name = "quad9"
+url = "udp://127.0.0.1:25401"
+
+[[upstream_group]]
+name = "default"
+members = ["quad9"]
+
+[[group]]
+name = "media"
+color = "#8b5cf6"
+
+[[group]]
+name = "home"
+color = "#22c55e"
+
+[[group]]
+name = "infra"
+color = "#0ea5e9"
+
+[[list]]
+name = "telemetry"
+path = "__DEMO__/lists/telemetry.txt"
+
+[kubernetes]
+enabled = true
+
+[updates]
+check = false
+
+[clients]
+neighbor_table = false
+
+[telemetry.metrics]
+listen = "127.0.0.1:29164"
+
+[telemetry.qlog]
+flush_interval_secs = 1
+
+[api]
+listen = "127.0.0.1:28063"

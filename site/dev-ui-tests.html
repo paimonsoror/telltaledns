@@ -33,7 +33,7 @@
     <thead><tr><th>File in <code>ui/tests/e2e/</code></th><th>What it is</th></tr></thead>
     <tbody>
       <tr><td><code>1-ui.spec.ts</code></td><td>The main suite: <b>one <code>serial</code> group on one server and one signed-in page</b>. The first test creates the admin with the setup token; everything after runs as that admin.</td></tr>
-      <tr><td><code>2-shots.spec.ts</code></td><td>Screenshots for the documentation.</td></tr>
+      <tr><td><code>2-shots.spec.ts</code></td><td>Screenshots of every page for design review (<code>SHOTS=1</code>). The site's pictures come from <code>tests/demo/run.sh</code>.</td></tr>
       <tr><td><code>3-oidc.spec.ts</code></td><td>Sign-in through real Keycloak and Authentik (the <code>oidc</code> job).</td></tr>
       <tr><td><code>4-icons</code>, <code>5-markers</code>, <code>6-markup</code></td><td>Tests that need no browser page: pure functions and a scan of the source. Fast, and immune to everything on this page.</td></tr>
       <tr><td><code>6-site-decisions.spec.ts</code></td><td>The project site's decisions explorer: it builds the site with <code>python3 site/build.py</code> (into <code>site/_site</code>) and opens the decisions pages from disk in the browser. It needs neither the server nor the admin.</td></tr>

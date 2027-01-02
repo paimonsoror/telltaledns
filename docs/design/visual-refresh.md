@@ -39,7 +39,7 @@ template, so it isn't stored here. We borrow these general patterns from it, not
 - WCAG AA contrast in both themes. Charts keep their table views (the existing "Table" toggle).
 - Bundle ≤ 400 KiB gzipped. No new UI framework or chart library unless one is measured to
   fit; the current Svelte components get restyled.
-- The shots suite regenerates before/after screenshots of every page, and the site uses them.
+- The shots suite regenerates before/after screenshots of every page.
 
 ## What shipped (2026-10-05)
 - **Pass 1:** the shell (sectioned dark sidebar, top bar with search, avatar and role), shared
@@ -62,5 +62,5 @@ template, so it isn't stored here. We borrow these general patterns from it, not
   - breadcrumbs, because every page is one level deep;
   - an alerts bell, because the sidebar badges cover it;
   - icons in table first columns.
-- **Review:** `SHOTS=1 npx playwright test` writes the site pictures to `site/assets/shots/` and
-  every other page (plus a phone view) to `ui/.shots/`, which is git-ignored.
+- **Review:** `SHOTS=1 npx playwright test` writes every page (plus a phone view) to
+  `ui/.shots/`, which is git-ignored. The site's pictures come from `ui/tests/demo/run.sh`.

@@ -28,7 +28,7 @@
       <source srcset="assets/shots/k8s-workloads-dark.jpg" media="(prefers-color-scheme: dark)">
       <img src="assets/shots/k8s-workloads-light.jpg" alt="The Clients page's Workloads tab: each workload by namespace and kind, its group and where the group came from, its pods, and its queries and blocks in the last 24 hours" width="1280" height="860">
     </picture>
-    <figcaption>The Workloads tab (a kind cluster with made-up apps)</figcaption>
+    <figcaption>The Workloads tab (made-up apps)</figcaption>
   </figure>
 </section>
 
@@ -49,8 +49,8 @@
 <section>
   <p class="eyebrow">See it</p>
   <h2>What your apps talk to</h2>
-  <figure class="figure"><img src="assets/shots/k8s-queries-light.jpg" alt="The query log filtered to media/deploy/jellyfin: rows from both of its pods' addresses, each named by the workload with a small cube, and a blocked subtitle lookup" width="1280" height="860" loading="lazy"><figcaption>The query log for one workload, across both of its pods. Each row keeps the pod's own address; hover the name for the pod.</figcaption></figure>
-  <figure class="figure"><img src="assets/shots/k8s-timeline-light.jpg" alt="The device timeline of media/deploy/jellyfin: a lane per domain it talks to, with blocked bursts marked above" width="1280" height="860" loading="lazy"><figcaption>Its hour on the timeline: one lane per domain, whichever replica asked. A rollout replaces the pods; the lanes carry on.</figcaption></figure>
+  <figure class="figure"><img src="assets/shots/k8s-queries-light.jpg" alt="The query log filtered to media/deploy/jellyfin: every row named by the workload with a small cube, and blocked subtitle lookups" width="1280" height="860" loading="lazy"><figcaption>The query log for one workload, across both of its pods. Each row keeps the pod's own address; hover the name for the pod.</figcaption></figure>
+  <figure class="figure"><img src="assets/shots/k8s-timeline-light.jpg" alt="The device timeline of media/deploy/jellyfin: a lane per domain it talks to, with blocked bursts marked above" width="1280" height="860" loading="lazy"><figcaption>Its hour on the timeline: one lane per domain, whichever replica asked. A rollout replaces the pods; the lanes carry on. (An example hour.)</figcaption></figure>
   <figure class="figure"><img src="assets/shots/k8s-groups-light.jpg" alt="The Groups page: the media, home, and infra groups, each listing the workloads in it" width="1280" height="860" loading="lazy"><figcaption>Groups list their workloads: here from namespace labels, and a pod label for Grafana.</figcaption></figure>
   <figure class="figure"><img src="assets/shots/k8s-add-group-light.jpg" alt="Add to group on a workload: the group chosen, and the preview of the rule before it's saved" width="1280" height="860" loading="lazy"><figcaption>"Add to group…" on a workload previews a rule before saving it. When the cluster's configuration comes from Git, the preview also shows the TOML to commit.</figcaption></figure>
 </section>

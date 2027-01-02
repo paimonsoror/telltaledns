@@ -1,7 +1,8 @@
 # The screenshot demo (run.sh): a made-up home network on loopback addresses. Nothing here is
 # real: devices, groups, and names are invented, and the upstreams are local stubs (stub.py).
+# run.sh copies this file and fills in __DEMO__ (its scratch directory, with the lists data.py makes).
 [node]
-data_dir = "/tmp/telltale-demo/data"
+data_dir = "__DEMO__/data"
 name = "home-dns"
 
 [[listen]]
@@ -71,16 +72,29 @@ match = ["127.0.3.22"]
 
 [[list]]
 name = "ads-and-trackers"
-rules = [
-  "||doubleclick.net^",
-  "||googlesyndication.com^",
-  "||app-measurement.com^",
-  "||ads.example.com^",
-  "||telemetry.example.net^",
-  "||telemetry.climate.example^",
-  "||metrics.tv-vendor.example^",
-  "||tracker.example.org^",
-]
+path = "__DEMO__/lists/ads-and-trackers.txt"
+
+[[list]]
+name = "hagezi-pro"
+path = "__DEMO__/lists/hagezi-pro.txt"
+
+[[list]]
+name = "smart-tv"
+path = "__DEMO__/lists/smart-tv.txt"
+
+[[list]]
+name = "malware-domains"
+path = "__DEMO__/lists/malware-domains.txt"
+
+[[list]]
+name = "school-allow"
+path = "__DEMO__/lists/school-allow.txt"
+kind = "allow"
+
+[[list]]
+name = "new-list-trial"
+path = "__DEMO__/lists/new-list-trial.txt"
+mode = "shadow"
 
 [[record]]
 name = "nas.home.arpa"
@@ -95,3 +109,10 @@ flush_interval_secs = 1
 
 [api]
 listen = "127.0.0.1:28053"
+
+# Nothing leaves the machine: no update check, and no reading of its neighbor table.
+[updates]
+check = false
+
+[clients]
+neighbor_table = false

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tour — TelltaleDNS</title>
-<meta name="description" content="Screenshots of the TelltaleDNS web UI: the dashboard, the query log with a Why? on every row, lists, the cluster topology, the cache, and agent tokens, in light and dark.">
+<meta name="description" content="Screenshots of the TelltaleDNS web UI: dashboard, service health, query log, Explain &amp; rule, lists and mirrors, cluster, cache, and agent tokens.">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
 </head>
@@ -17,34 +17,38 @@
   <p class="eyebrow">The web UI</p>
   <h1>Tour</h1>
   <p class="lede">The UI is built into the binary: nothing else to install. Light or dark, on a desktop or a phone.</p>
-  <p class="muted">These are captured by the Playwright suite against a real server (<code>SHOTS=1 npx playwright test</code>), so they always match the code. The test server is minutes old, so its charts are short.</p>
+  <p class="muted">A script takes these from a real server on a made-up network (<code>ui/tests/demo/run.sh</code>): every device and address is invented. The server is minutes old, so its charts are short, and what one machine can't show is marked as example data.</p>
 </section>
 
 <section id="see">
   <h2>See what's happening</h2>
   <div class="shots">
-    <figure><img src="assets/shots/dashboard-light.jpg" alt="Dashboard: the numbers that matter with their change, one chart of queries and blocked over time, and the sidebar" width="1280" height="860" loading="lazy"><figcaption>Dashboard: queries, blocked share, cache hits, latency, one chart that gives exact figures on hover, and the top lists (a made-up demo network)</figcaption></figure>
-    <figure><img src="assets/shots/dashboard-dark.jpg" alt="Dashboard in the dark theme" width="1280" height="860" loading="lazy"><figcaption>Dashboard (dark theme)</figcaption></figure>
-    <figure><img src="assets/shots/queries-light.jpg" alt="Query log with filters" width="1280" height="860" loading="lazy"><figcaption>Query log: every question, filterable, with timings</figcaption></figure>
-    <figure><img src="assets/shots/why-light.jpg" alt="Why was this blocked: the list, its line number, and the rule" width="1280" height="860" loading="lazy"><figcaption>"Why?": the list and line behind every decision</figcaption></figure>
+    <figure><img src="assets/shots/dashboard-light.jpg" alt="Dashboard: queries, blocked share, cache hits, upstream latency and active clients, a chart of all and blocked queries over 15 minutes, and the top domains, blocked names and clients" width="1280" height="860"><figcaption>Dashboard: the numbers that matter, one chart that gives exact figures on hover, and the top lists</figcaption></figure>
+    <figure><img src="assets/shots/dashboard-dark.jpg" alt="The same dashboard in the dark theme" width="1280" height="860" loading="lazy"><figcaption>Dashboard (dark theme)</figcaption></figure>
+    <figure><img src="assets/shots/clients-light.jpg" alt="Dashboard chart by client: stacked areas for the six busiest devices, among them Dad's Laptop, Gaming PC and Mom's Phone, and one for all the others" width="1280" height="860" loading="lazy"><figcaption>The same chart by device: who made the traffic</figcaption></figure>
+    <figure><img src="assets/shots/health-light.jpg" alt="Service health page: a Healthy verdict, tiles for resolution, latency, nodes, upstreams and active clients, and charts of answers per second, failed answers, latency and active clients" width="1280" height="860" loading="lazy"><figcaption>Service health: is DNS all right, and since when</figcaption></figure>
+    <figure><img src="assets/shots/queries-light.jpg" alt="Query log: filters above a table of times, devices with their groups, names, status, rule and time taken, with Explain &amp; rule on each row and Allow on a blocked one" width="1280" height="860" loading="lazy"><figcaption>Query log: every question, filterable, with timings</figcaption></figure>
+    <figure><img src="assets/shots/queries-dark.jpg" alt="Query log with its filters and table, in the dark theme" width="1280" height="860" loading="lazy"><figcaption>Query log (dark theme)</figcaption></figure>
   </div>
 </section>
 
 <section id="decide">
   <h2>Decide what's allowed</h2>
   <div class="shots">
-    <figure><img src="assets/shots/lists-light.jpg" alt="Blocklists with sizes and refresh status" width="1280" height="860" loading="lazy"><figcaption>Lists: sizes, refresh state, unique names, and overlap</figcaption></figure>
-    <figure><img src="assets/shots/lists-dark.jpg" alt="Blocklists in the dark theme" width="1280" height="860" loading="lazy"><figcaption>Lists (dark theme)</figcaption></figure>
+    <figure><img src="assets/shots/why-light.jpg" alt="Explain and rule for a name the TV asked for: a diagram shows it stopped by the filter lists, followed by the device, the block answer, and the matching rule with its list and line number" width="1280" height="860" loading="lazy"><figcaption>"Explain &amp; rule": the list and line behind every decision</figcaption></figure>
+    <figure><img src="assets/shots/allow-cname-light.jpg" alt="Explain and rule for www.shop.example: it points to collect.tracker.example.org, which a list blocks, with a button to allow that name" width="1280" height="860" loading="lazy"><figcaption>Blocked for a name it points to: the panel names it and offers to allow it</figcaption></figure>
+    <figure><img src="assets/shots/lists-light.jpg" alt="Lists page: each list with its kind, state, names used, unique names and hits; one mostly repeats another and one is in shadow mode" width="1280" height="860" loading="lazy"><figcaption>Lists: sizes, refresh state, unique names, and overlap</figcaption></figure>
+    <figure><img src="assets/shots/lists-mirrors-light.jpg" alt="Lists page: one list is served by a GitLab mirror because its own address answered HTTP 503, with its two built-in mirrors opened underneath" width="1280" height="860" loading="lazy"><figcaption>A list on a mirror, and why (example status)</figcaption></figure>
+    <figure><img src="assets/shots/lists-dark.jpg" alt="Lists page in the dark theme" width="1280" height="860" loading="lazy"><figcaption>Lists (dark theme)</figcaption></figure>
   </div>
 </section>
 
 <section id="run">
   <h2>Run it as one system</h2>
   <div class="shots">
-    <figure><img src="assets/shots/cluster-light.jpg" alt="Cluster page: a live topology of a Kubernetes site with a controller and three resolver pods on two nodes, and a Pi" width="1280" height="860" loading="lazy"><figcaption>Cluster topology (example data: the test server runs alone)</figcaption></figure>
-    <figure><img src="assets/shots/cache-dark.jpg" alt="Cache page: hit rate, what the cache holds, settings, and the top entries, in the dark theme" width="1280" height="860" loading="lazy"><figcaption>Cache (dark theme)</figcaption></figure>
-    <figure><img src="assets/shots/settings-dark.jpg" alt="Settings: API tokens for scripts and AI agents, in the dark theme" width="1280" height="860" loading="lazy"><figcaption>Settings: API and agent tokens (dark theme)</figcaption></figure>
-    <figure><img src="assets/shots/queries-dark.jpg" alt="Query log with filters, in the dark theme" width="1280" height="860" loading="lazy"><figcaption>Query log (dark theme)</figcaption></figure>
+    <figure><img src="assets/shots/cluster-light.jpg" alt="Cluster page: a live topology of a Kubernetes site with a controller and three resolver pods on two nodes, and a Pi" width="1280" height="860" loading="lazy"><figcaption>Cluster topology (example data: the demo server runs alone)</figcaption></figure>
+    <figure><img src="assets/shots/cache-dark.jpg" alt="Cache page in the dark theme: the share answered from the cache, what it holds, whether its size fits, and a chart of the hit rate" width="1280" height="860" loading="lazy"><figcaption>Cache (dark theme)</figcaption></figure>
+    <figure><img src="assets/shots/settings-dark.jpg" alt="Settings, API tokens tab in the dark theme: two read tokens and one agent token with its permissions, each with a Revoke button" width="1280" height="860" loading="lazy"><figcaption>Settings: API and agent tokens (dark theme)</figcaption></figure>
   </div>
 </section>
 

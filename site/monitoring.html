@@ -23,7 +23,7 @@
       <a class="btn" href="tour.html">See the UI</a>
     </div>
   </div>
-  <figure class="figure"><img src="assets/shots/dashboard-light.jpg" alt="The dashboard: the numbers that matter with their change, one chart of queries and blocked over time, and the top domains, blocked names, and clients" width="1280" height="860" loading="lazy"></figure>
+  <figure class="figure"><img src="assets/shots/dashboard-light.jpg" alt="The dashboard: the numbers that matter, one chart of queries and blocked over time, and the top domains, blocked names, and clients" width="1280" height="860" loading="lazy"></figure>
 </section>
 
 <section>
@@ -32,7 +32,7 @@
   <div class="grid">
     <div class="card"><h3>Dashboard</h3><p>Queries, blocked share, cache hits, NXDOMAIN, active devices, and latency percentiles, per minute for a week and per hour for over a year, by status, type, response code, and group.</p></div>
     <div class="card"><h3 id="caused">What caused this?</h3><p>Drag across the dashboard chart, or click a point, to see how many queries that stretch had against the usual, the clients and names that added the most, the answers by status, and the changes made then. A <b>Clients</b> view of the same chart stacks the six busiest clients. Both are read from the query log, and only when you open them.</p></div>
-    <div class="card"><h3>Query log</h3><p>Every question with its device, group, answer, and timings, in a compact columnar log built for search: filter by name, device, status, type, or latency, and see <b>Why?</b> on any row (the list and line that decided it).</p></div>
+    <div class="card"><h3>Query log</h3><p>Every question with its device, group, answer, and timings, in a compact columnar log built for search: filter by name, device, status, type, or latency, and see <b>Explain &amp; rule</b> on any row (the list and line that decided it).</p></div>
     <div class="card"><h3 id="change-markers">What changed, on every chart</h3><p>Thin lines on the time charts mark each configuration change (and whether it came from the web UI, the API, an AI agent, or Git, and who), new builds, restarts, list refreshes that changed the rules, rollouts, maintenance, pauses, cache flushes, and upstreams failing over. Hover one for what and who. Add your own note for what the network can't see, like a new access point or an ISP outage; Grafana draws the same changes from Prometheus.</p></div>
     <div class="card"><h3 id="heatmap">When it happens</h3><p>A heatmap of days by time of day, for the whole network, one device, or one name: a morning burst, a device that never sleeps, or a tablet's bedtime shows at a glance, with a typical-week view.</p></div>
     <div class="card"><h3 id="traffic-map">Traffic map</h3><p>What the network is reaching, in one picture: a tile per service, site, or name, sized by how often it was looked up this hour, blue for answered and red for blocked. It refreshes every few seconds and marks what's growing fastest, so it works on a wall screen.</p></div>
@@ -58,9 +58,9 @@
   <figure class="figure"><img src="assets/shots/traffic-light.jpg" alt="The traffic map: tiles for services and sites sized by lookups this hour, blue for answered and red for blocked" width="1280" height="860" loading="lazy"><figcaption>Traffic map (a made-up demo network)</figcaption></figure>
   <figure class="figure"><img src="assets/shots/heatmap-light.jpg" alt="The heatmap: one row per day of the past week, one column per 15 minutes, darker where the network asked more: quiet nights, a morning rise, an evening peak, and a burst at 02:00 every night" width="1280" height="860" loading="lazy"><figcaption>When the network asks (an example week)</figcaption></figure>
   <figure class="figure"><img src="assets/shots/flow-light.jpg" alt="The query flow: groups, then the decision (cached, blocked, forwarded), the upstream, and the response code, each band as wide as its answers" width="1280" height="860" loading="lazy"><figcaption>Where queries go (a made-up demo network)</figcaption></figure>
-  <figure class="figure"><img src="assets/shots/latency-light.jpg" alt="The latency heatmap: answers per latency band per minute, with the latency objective's line and real queries as dots" width="958" height="283" loading="lazy"><figcaption>Answer time as a shape, with real queries you can open</figcaption></figure>
+  <figure class="figure"><img src="assets/shots/latency-light.jpg" alt="The latency heatmap: answers per latency band per minute, with the latency objective's line and real queries as dots" width="1000" height="284" loading="lazy"><figcaption>Answer time as a shape, with real queries you can open</figcaption></figure>
   <figure class="figure"><img src="assets/shots/rhythm-light.jpg" alt="A thermostat's rhythm: one dark cell in the 2.2 to 3.3 second column, every 2.5 s" width="1280" height="860" loading="lazy"><figcaption>A device's rhythm: a thermostat asking its time server every 2.5 s</figcaption></figure>
-  <figure class="figure"><img src="assets/shots/wall-flow-dark.jpg" alt="The wall display: the query flow full screen with the live queries ticking along the bottom" width="1280" height="860" loading="lazy"><figcaption>On the wall, in the dark theme</figcaption></figure>
+  <figure class="figure"><img src="assets/shots/wall-flow-dark.jpg" alt="The wall display: the query flow full screen with the latest queries listed in a column beside it" width="1280" height="860" loading="lazy"><figcaption>On the wall, in the dark theme</figcaption></figure>
 </section>
 
 <section>
